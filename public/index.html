@@ -71,7 +71,7 @@
   @media (max-width:700px) { #hint { display:none; } }
   #rec { position:absolute; left:0; right:0; bottom:0; display:none; flex-direction:column; gap:6px; padding:26px max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left)); background:linear-gradient(transparent,rgba(0,0,0,.82) 38%); }
   #single.rec #rec { display:flex; }
-  #single.rec #pad, #single.rec #zoom, #single.rec #quick, #single.rec #hint, #single.rec #hd, #single.rec #mic, #single.rec #settings, #single.rec #presetsBtn, #single.rec #drawBtn { display:none !important; }
+  #single.rec #pad, #single.rec #zoom, #single.rec #quick, #single.rec #hint, #single.rec #hd, #single.rec #mic, #single.rec #settings, #single.rec #presetsBtn { display:none !important; }
   #top .btn.live { background:#e5484d; border-color:#e5484d; color:#fff; }
   #micCfg { position:absolute; right:max(12px,env(safe-area-inset-right)); top:calc(max(12px,env(safe-area-inset-top)) + 46px); display:none; flex-wrap:wrap; justify-content:flex-end; gap:6px; align-items:center; background:var(--glass); padding:6px 8px; border-radius:12px; font-size:13px; max-width:calc(100vw - 24px); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
   #micCfg .btn { height:34px; min-width:34px; padding:0 9px; font-size:13px; border-radius:9px; touch-action:manipulation; }
@@ -170,7 +170,8 @@
   #areaTools { position:absolute; left:50%; top:max(12px,env(safe-area-inset-top)); transform:translateX(-50%); z-index:3; display:none; gap:6px; align-items:center; background:rgba(12,15,19,.9); border:1px solid rgba(255,255,255,.18); border-radius:12px; padding:5px 6px 5px 10px; }
   #single.areaZoom #areaTools { display:flex; }
   #areaTools #areaZ { color:var(--accent); font:600 13px system-ui,sans-serif; min-width:28px; text-align:center; }
-  #single.rec #areaBox, #single.rec #areaOptical { display:none !important; }
+  #single.rec #areaOptical { display:none !important; }
+  #freeze { position:absolute; left:0; top:0; width:100%; height:100%; object-fit:contain; pointer-events:none; display:none; }
   #backPos { position:absolute; left:50%; top:max(12px,env(safe-area-inset-top)); transform:translateX(-50%); z-index:3; background:rgba(12,15,19,.92); border-color:rgba(255,255,255,.22); }
   #single.rec #backPos { display:none !important; }
 </style>
@@ -586,15 +587,60 @@ $('#gridPickAll').addEventListener('click', () => {
   boxes.forEach((b) => { b.checked = turnOn; b.dispatchEvent(new Event('change')); });
 });
 
-function playBig() {
+// Al cambiar de calidad no queda negro: se congela el último cuadro encima hasta que llega el nuevo.
+const freeze = document.createElement('canvas'); freeze.id = 'freeze'; $('#big').after(freeze);
+let freezeTimer = null;
+function freezeShow() {
+  const v = $('#big');
+  if (v.readyState < 2 || !v.videoWidth) return;
+  if (freeze.width !== v.videoWidth || freeze.height !== v.videoHeight) { freeze.width = v.videoWidth; freeze.height = v.videoHeight; }
+  try { freeze.getContext('2d').drawImage(v, 0, 0); } catch (e) { return; }
+  freeze.style.transition = 'none'; freeze.style.transformOrigin = v.style.transformOrigin; freeze.style.transform = v.style.transform;
+  freeze.style.display = 'block'; freeze.on = true;
+  clearTimeout(freezeTimer); freezeTimer = setTimeout(freezeHide, 8000);
+}
+function freezeHide() { clearTimeout(freezeTimer); if (freeze.on) { freeze.on = false; freeze.style.display = 'none'; } }
+$('#big').addEventListener('loadeddata', () => {
+  if (!freeze.on) return;
+  const v = $('#big');
+  if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(() => freezeHide()); setTimeout(freezeHide, 1000); } else setTimeout(freezeHide, 150);
+});
+
+// ---------- HD automático al acercar ----------
+// En vivo la imagen normal es 800×448 y la HD 1920×1080: al acercar se pasa sola a HD (2,4 veces más detalle)
+// y vuelve a la normal unos segundos después de quitar el zoom. El botón HD manda sobre esto: si lo apagás
+// con la imagen acercada, no se vuelve a prender solo hasta que quites el zoom. (Las grabaciones ya son HD.)
+let zoomHd = false, hdBlock = false, hdTimer = null;
+const hdOn = () => hd || zoomHd;
+function hdWanted() { return cur >= 0 && !rec.on && area.z >= 1.2 && !hd && !hdBlock; }
+function hdAuto() {
+  if (area.z <= 1) hdBlock = false;
+  clearTimeout(hdTimer);
+  if (hdWanted() === zoomHd) return;
+  hdTimer = setTimeout(function go() {
+    if (cur < 0 || rec.on) { zoomHd = false; return; }
+    const want = hdWanted();
+    if (want === zoomHd) return;
+    if (centering || inPip() || document.hidden) { hdTimer = setTimeout(go, 1000); return; }
+    zoomHd = want; playBig(true);
+  }, zoomHd ? 4000 : 300);
+}
+function hdToggle() {
+  if (hdOn()) { hd = false; if (zoomHd) { zoomHd = false; hdBlock = area.z > 1; } } else hd = true;
+  clearTimeout(hdTimer); playBig(true);
+}
+function playBig(keepFrame = false) { // keepFrame: cambio de calidad de la misma cámara
+  if (keepFrame) freezeShow(); else freezeHide();
   if (bigConn) bigConn.stop();
-  bigConn = new Conn([[cameras[cur].channel, hd ? 0 : 1]], [bigSink], sound.on);
+  bigConn = new Conn([[cameras[cur].channel, hdOn() ? 0 : 1]], [bigSink], sound.on);
   bigConn.start();
-  $('#hd').classList.toggle('on', hd);
+  if (freeze.on) bigSink.say('');
+  $('#hd').classList.toggle('on', hdOn());
+  areaLabel();
 }
 function openCam(i, push = true, recAt = null) { // recAt: { t, zoom } abre directo en grabaciones a esa hora
   closeCameraSettings(); presetClose();
-  recExit(false); cur = i; hd = false; stopGrid();
+  recExit(false); cur = i; hd = zoomHd = hdBlock = false; clearTimeout(hdTimer); stopGrid();
   const c = cameras[i];
   $('#title').textContent = c.name;
   $('#pad').style.display = $('#zoom').style.display = c.ptz ? '' : 'none';
@@ -611,7 +657,7 @@ function openCam(i, push = true, recAt = null) { // recAt: { t, zoom } abre dire
 }
 function closeCam() {
   if (cur < 0) return;
-  presetClose(); areaReset(); recExit(false); ptzStop(); micStop(); if (bigConn) { bigConn.stop(); bigConn = null; }
+  presetClose(); areaReset(); zoomHd = false; clearTimeout(hdTimer); freezeHide(); recExit(false); ptzStop(); micStop(); if (bigConn) { bigConn.stop(); bigConn = null; }
   single.classList.remove('on'); const was = cur; cur = -1; select(was); startGrid();
 }
 function goBack() { if (rec.on) return recExit(); if (history.state && history.state.cam !== undefined) history.back(); else closeCam(); }
@@ -767,7 +813,7 @@ document.querySelectorAll('[data-ptz]').forEach((b) => {
   b.addEventListener('contextmenu', (e) => e.preventDefault());
 });
 $('#back').addEventListener('click', goBack);
-$('#hd').addEventListener('click', () => { hd = !hd; playBig(); });
+$('#hd').addEventListener('click', hdToggle);
 $('#snd').addEventListener('click', soundToggle);
 
 // ---------- Posiciones guardadas (presets PTZ) ----------
@@ -967,7 +1013,7 @@ window.addEventListener('keydown', (e) => {
   if (cur >= 0 && rec.on) { recKey(e); return; }
   if (cur >= 0) {
     if (KEY_PTZ[e.key]) { e.preventDefault(); if (cameras[cur].ptz) ptzStart(KEY_PTZ[e.key]); }
-    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) { hd = !hd; playBig(); } }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) hdToggle(); }
     else if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack' || e.key === 'BrowserBack') { e.preventDefault(); if (area.z > 1) areaReset(); else goBack(); }
     else if (/^[1-9]$/.test(e.key) && cameras[+e.key - 1]) { openCam(+e.key - 1, false); }
   } else {
@@ -1033,17 +1079,34 @@ if (pipWebkit || document.pictureInPictureEnabled || homeScreenApp) {
 // Óptico: botón que intenta mover y acercar el lente hacia esa zona (aproximado).
 const area = { drag: null, cx: 0.5, cy: 0.5, z: 1 };
 const areaBox = $('#areaBox');
-function areaApply() {
+// Parte del recuadro del video que ocupa la imagen (en 0-1): con la pantalla más angosta o más alta que el
+// video quedan franjas negras arriba/abajo o a los costados.
+function areaContent() {
+  const W = bigV.clientWidth || 1, H = bigV.clientHeight || 1, a = (bigV.videoWidth || 16) / (bigV.videoHeight || 9), e = W / H;
+  return a > e ? { x0: 0, w: 1, y0: (1 - e / a) / 2, h: e / a } : { x0: (1 - a / e) / 2, w: a / e, y0: 0, h: 1 };
+}
+// Corre el centro lo justo para no mostrar negro fuera de la imagen (la zona elegida sigue entrando entera).
+function areaClamp() {
+  const c = areaContent(), m = 0.5 / area.z;
+  const fit = (v, o, s) => (s > 2 * m ? Math.min(o + s - m, Math.max(o + m, v)) : o + s / 2);
+  area.cx = fit(area.cx, c.x0, c.w); area.cy = fit(area.cy, c.y0, c.h);
+}
+function areaApply(anim = false) { // anim: transición suave (al elegir una zona, doble toque, quitar zoom)
   const W = bigV.clientWidth, H = bigV.clientHeight;
+  bigV.style.transition = freeze.style.transition = anim ? 'transform .3s ease-out' : 'none';
   if (area.z > 1) {
+    areaClamp();
     const Tx = W / 2 - area.z * area.cx * W, Ty = H / 2 - area.z * area.cy * H;
     bigV.style.transformOrigin = '0 0';
     bigV.style.transform = `translate(${Tx}px, ${Ty}px) scale(${area.z})`;
   } else bigV.style.transform = '';
+  freeze.style.transformOrigin = bigV.style.transformOrigin; freeze.style.transform = bigV.style.transform;
   single.classList.toggle('areaZoom', area.z > 1);
-  $('#areaZ').textContent = (Math.round(area.z * 10) / 10) + '×';
+  areaLabel();
+  hdAuto();
 }
-function areaReset() { area.z = 1; area.cx = area.cy = 0.5; area.drag = null; areaBox.style.display = 'none'; areaApply(); }
+function areaLabel() { $('#areaZ').textContent = (Math.round(area.z * 10) / 10) + '×' + (rec.on || hdOn() ? ' HD' : ''); }
+function areaReset(anim = false) { area.z = 1; area.cx = area.cy = 0.5; area.drag = null; areaBox.style.display = 'none'; areaApply(anim); }
 // El recuadro solo se dibuja cuando está activado con el botón "Zona" (así no se activa al tocar la imagen).
 function setArm(on) {
   area.arm = on;
@@ -1052,7 +1115,7 @@ function setArm(on) {
 }
 $('#drawBtn').addEventListener('click', () => setArm(!area.arm));
 bigV.addEventListener('pointerdown', (e) => {
-  if (rec.on || cur < 0 || !single.classList.contains('on')) return;
+  if (cur < 0 || !single.classList.contains('on')) return;
   wake();
   if (!area.arm) return;
   area.drag = { x0: e.clientX, y0: e.clientY, id: e.pointerId, moved: false };
@@ -1080,7 +1143,7 @@ bigV.addEventListener('pointerup', (e) => {
   const w = Math.max(0.03, nx1 - nx0), h = Math.max(0.03, ny1 - ny0);
   area.cx = Math.min(1, Math.max(0, (nx0 + nx1) / 2)); area.cy = Math.min(1, Math.max(0, (ny0 + ny1) / 2));
   area.z = Math.min(8, Math.max(1, 1 / Math.max(w, h)));
-  areaApply();
+  areaApply(true);
   setArm(false); // se desactiva solo tras dibujar uno; se vuelve a tocar "Zona" para otro
 });
 bigV.addEventListener('pointercancel', () => { area.drag = null; areaBox.style.display = 'none'; swipe = null; });
@@ -1106,7 +1169,7 @@ bigV.addEventListener('pointerup', (e) => {
     if (history.state && history.state.cam !== undefined) history.back(); else closeCam();
   }
 });
-$('#areaReset').addEventListener('click', areaReset);
+$('#areaReset').addEventListener('click', () => areaReset(true));
 // ---------- Pellizcar para acercar, arrastrar para recorrer, doble toque, rueda del mouse ----------
 // Zoom digital (como el de "Zona"): no mueve la cámara. Con la imagen acercada, un dedo la recorre en vez
 // de cambiar de cámara. Doble toque: acerca 2,5× ahí, o quita el zoom si ya estaba acercada.
@@ -1114,13 +1177,12 @@ const pinch = { pts: new Map(), start: null, pan: null, lastTap: null };
 // Punto de la imagen (0-1) que está en (u, v) de la pantalla, con el zoom actual.
 function areaPoint(u, v) { const W = bigV.clientWidth, H = bigV.clientHeight; return [area.cx + (u - W / 2) / (area.z * W), area.cy + (v - H / 2) / (area.z * H)]; }
 // Pone el zoom en z dejando el punto p de la imagen debajo de (u, v), sin mostrar bordes negros.
-function areaZoomTo(z, p, u, v) {
+function areaZoomTo(z, p, u, v, anim = false) {
   const W = bigV.clientWidth, H = bigV.clientHeight;
   z = Math.min(8, Math.max(1, z));
-  if (z < 1.03) return areaReset();
-  const m = 0.5 / z, cl = (x) => Math.min(1 - m, Math.max(m, x));
-  area.z = z; area.cx = cl(p[0] - (u - W / 2) / (z * W)); area.cy = cl(p[1] - (v - H / 2) / (z * H));
-  areaApply();
+  if (z < 1.03) return areaReset(anim);
+  area.z = z; area.cx = p[0] - (u - W / 2) / (z * W); area.cy = p[1] - (v - H / 2) / (z * H);
+  areaApply(anim);
 }
 const bigXY = (e) => [e.clientX - bigV.offsetLeft, e.clientY - bigV.offsetTop];
 function pinchBase() { // reinicia la referencia con los dedos que siguen apoyados
@@ -1156,7 +1218,7 @@ function pinchEnd(e, tap) {
   const now = performance.now(), L = pinch.lastTap;
   if (L && now - L.t < 350 && Math.hypot(u - L.u, v - L.v) < 40) {
     pinch.lastTap = null;
-    if (area.z > 1) areaReset(); else areaZoomTo(2.5, areaPoint(u, v), u, v);
+    if (area.z > 1) areaReset(true); else areaZoomTo(2.5, areaPoint(u, v), u, v, true);
   } else pinch.lastTap = { t: now, u, v };
 }
 bigV.addEventListener('pointerdown', (e) => { if (pinch.pts.has(e.pointerId)) pinch.downAt = bigXY(e); });
@@ -1428,6 +1490,7 @@ $('#areaOptical').addEventListener('click', async () => {
   const cam = cameras[cur]; if (!cam || !cam.ptz || centering) return;
   const cx = area.cx, cy = area.cy, zUser = area.z;
   areaReset(); // la cámara va a encuadrar de verdad, así que sacamos el zoom digital
+  if (zoomHd) { clearTimeout(hdTimer); zoomHd = false; playBig(true); } // el centrado se midió con la imagen normal
   centering = true;
   // Guardar la posición actual para poder volver con un toque (se espera un momento a que la cámara la guarde).
   try { await presetReq({ channel: cam.channel, op: 'mark' }); await sleep(900); $('#backPos').style.display = ''; } catch (e) {}
@@ -1437,7 +1500,7 @@ $('#areaOptical').addEventListener('click', async () => {
     // Remate: zoom digital centrado justo en el objetivo (el motor no tiene pasos finos; la imagen sí).
     if (r && cur >= 0 && cameras[cur] === cam && r.zd > 1.02) {
       const h = 0.5 / r.zd;
-      area.z = r.zd; area.cx = Math.min(1 - h, Math.max(h, r.x)); area.cy = Math.min(1 - h, Math.max(h, r.y)); areaApply();
+      area.z = r.zd; area.cx = Math.min(1 - h, Math.max(h, r.x)); area.cy = Math.min(1 - h, Math.max(h, r.y)); areaApply(true);
     }
     toast(r ? 'Listo' : 'Acercado; no pude ubicar el punto con precisión', r ? 1500 : 3500);
   }
@@ -1787,7 +1850,7 @@ function recTick() {
 
 async function recEnter(at = null) { // at: { t, zoom } para entrar a una hora dada (al cambiar de cámara)
   if (cur < 0 || rec.on) return;
-  ptzStop(); micStop(); areaReset(); if (bigConn) { bigConn.stop(); bigConn = null; }
+  ptzStop(); micStop(); areaReset(); zoomHd = false; clearTimeout(hdTimer); freezeHide(); if (bigConn) { bigConn.stop(); bigConn = null; }
   rec.on = true; rec.gen++; rec.zoom = at ? at.zoom : 0; rec.speed = 0; rec.pendingT = null; rec.scrubW0 = null; rec.segs = []; rec.events = []; rec.clipStart = rec.clipEnd = null; clipUpdate();
   single.classList.add('rec'); $('#rSpeed').textContent = '1x'; recSetPlaying(true);
   rec.nowBase = Date.now() / 1000 - new Date().getTimezoneOffset() * 60; rec.nowAt = performance.now();
@@ -1804,7 +1867,7 @@ function recExit(resumeLive = true) {
   if (!rec.on) return;
   rec.on = false; rec.gen++; clearInterval(rec.timer); clearTimeout(nudgeTimer);
   if (rec.abort) rec.abort.abort();
-  recAudioReset(true); bigV.playbackRate = 1; bigSink.clear(); single.classList.remove('rec');
+  recAudioReset(true); bigV.playbackRate = 1; bigSink.clear(); single.classList.remove('rec'); areaReset();
   if (resumeLive && cur >= 0) playBig();
 }
 
