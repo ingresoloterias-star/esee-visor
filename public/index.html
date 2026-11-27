@@ -253,7 +253,7 @@
       <span id="clipStatus" role="status"></span>
     </div>
   </div>
-  <div id="hint" class="ui">Tocá "⬚ Zona" para acercar un sector · Flechas: mover · Atrás: volver</div>
+  <div id="hint" class="ui">Deslizá para cambiar de cámara · "⬚ Zona" para acercar un sector · Atrás: volver</div>
 </div>
 <div id="datePicker" aria-hidden="true">
   <section id="datePickerPanel" role="dialog" aria-modal="true" aria-labelledby="datePickerMonth">
@@ -1048,7 +1048,7 @@ function areaReset() { area.z = 1; area.cx = area.cy = 0.5; area.drag = null; ar
 function setArm(on) {
   area.arm = on;
   $('#drawBtn').classList.toggle('on', on);
-  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Tocá "⬚ Zona" para acercar un sector · Flechas: mover · Atrás: volver';
+  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Deslizá para cambiar de cámara · "⬚ Zona" para acercar un sector · Atrás: volver';
 }
 $('#drawBtn').addEventListener('click', () => setArm(!area.arm));
 bigV.addEventListener('pointerdown', (e) => {
@@ -1083,7 +1083,22 @@ bigV.addEventListener('pointerup', (e) => {
   areaApply();
   setArm(false); // se desactiva solo tras dibujar uno; se vuelve a tocar "Zona" para otro
 });
-bigV.addEventListener('pointercancel', () => { area.drag = null; areaBox.style.display = 'none'; });
+bigV.addEventListener('pointercancel', () => { area.drag = null; areaBox.style.display = 'none'; swipe = null; });
+// Deslizar a izquierda/derecha (con "Zona" apagado) pasa a la cámara siguiente/anterior, dando la vuelta.
+let swipe = null;
+bigV.addEventListener('pointerdown', (e) => {
+  if (rec.on || cur < 0 || area.arm || !e.isPrimary || cameras.length < 2) { swipe = null; return; }
+  swipe = { x0: e.clientX, y0: e.clientY, t0: performance.now(), id: e.pointerId };
+});
+bigV.addEventListener('pointerup', (e) => {
+  const s = swipe; swipe = null;
+  if (!s || e.pointerId !== s.id || rec.on || cur < 0 || area.arm) return;
+  const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
+  if (Math.abs(dx) < Math.max(60, bigV.clientWidth * 0.12) || Math.abs(dx) < Math.abs(dy) * 1.5 || performance.now() - s.t0 > 1500) return;
+  const n = cameras.length, next = (cur + (dx < 0 ? 1 : -1) + n) % n;
+  ptzStop(); openCam(next, false); select(next);
+  if (history.state && history.state.cam !== undefined) history.replaceState({ cam: next }, '');
+});
 $('#areaReset').addEventListener('click', areaReset);
 ///////////// "Acercar cámara": centra el punto marcado con el motor y da el zoom óptico, guiándose por la imagen.
 // Medido en estas cámaras: el lente aumenta ~3,9× y llega al tope en 2-3 s, pero NO acerca hacia el centro
