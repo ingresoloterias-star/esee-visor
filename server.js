@@ -277,6 +277,8 @@ const cameraPtzSpeed = (channel) => {
 };
 // Punto hacia el que acerca el lente (x, y en 0..1 de la imagen sin zoom). No suele ser el centro exacto:
 // el visor lo mide solo al usar "Acercar cámara" y lo guarda para apuntar ahí antes de acercar.
+// Calibración del motor que mide "Acercar cámara" (tamaño del salto, pulso mínimo y velocidad por eje).
+const motorFor = (channel) => { const m = cameraSettings[channel]?.motor; return m && typeof m === 'object' && Number.isFinite(m.h) && Number.isFinite(m.v) ? m : null; };
 const zoomAxisFor = (channel) => { const a = cameraSettings[channel]?.zoomAxis; return Array.isArray(a) && a.length === 2 && a.every((v) => Number.isFinite(v) && v > 0.2 && v < 0.8) ? a : null; };
 // Posiciones guardadas (presets PTZ) de una cámara: [{ n, label }]. La posición y el zoom
 // los guarda la cámara; acá solo recordamos el número de slot y el nombre.
@@ -453,7 +455,7 @@ const server = http.createServer(async (req, res) => {
       if (!p.endsWith('.webmanifest')) return json(res, 401, { error: 'Hace falta el PIN' });
     }
 
-    if (p === '/api/info') return json(res, 200, { version: VERSION, pin: !!PIN, cameras: cams.cameras.map((c) => ({ channel: c.channel, name: c.name, ptz: !!c.ptz, ptzSpeed: cameraPtzSpeed(c.channel), zoomAxis: zoomAxisFor(c.channel), presets: presetsFor(c.channel), quick: quickFor(c.channel), actions: actionsFor(c.channel).map((a) => ({ id: a.id, label: a.label })) })) });
+    if (p === '/api/info') return json(res, 200, { version: VERSION, pin: !!PIN, cameras: cams.cameras.map((c) => ({ channel: c.channel, name: c.name, ptz: !!c.ptz, ptzSpeed: cameraPtzSpeed(c.channel), zoomAxis: zoomAxisFor(c.channel), motor: motorFor(c.channel), presets: presetsFor(c.channel), quick: quickFor(c.channel), actions: actionsFor(c.channel).map((a) => ({ id: a.id, label: a.label })) })) });
 
     // --- eWeLink: estado, conexión de la cuenta, dispositivos y configuración de botones ---
     if (p === '/api/ewelink/status') {
@@ -523,6 +525,20 @@ const server = http.createServer(async (req, res) => {
       let q = {}; try { q = JSON.parse(await readBody(req, 2000)); } catch { /* pedido inválido */ }
       if (!q || typeof q !== 'object' || Array.isArray(q)) q = {};
       const ch = Number(q.channel), speed = Number(q.ptzSpeed);
+      if (validChannel(ch) && q.ptzSpeed === undefined && q.motor && typeof q.motor === 'object') {
+        const m = q.motor, ok = (v, lo, hi) => Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi;
+        if (!ok(m.h, 0.01, 0.8) || !ok(m.v, 0.01, 0.8) || !ok(m.rh, 1e-6, 0.01) || !ok(m.rv, 1e-6, 0.01) ||
+          (m.mh !== undefined && !ok(m.mh, 20, 1000)) || (m.mv !== undefined && !ok(m.mv, 20, 1000)) ||
+          (m.zd !== undefined && !ok(m.zd, 0, 3000)) || (m.zr !== undefined && !ok(m.zr, 0.3, 10))) return json(res, 400, { error: 'ajuste inválido' });
+        const motor = { h: +Number(m.h).toFixed(3), v: +Number(m.v).toFixed(3), rh: +Number(m.rh).toPrecision(3), rv: +Number(m.rv).toPrecision(3) };
+        if (m.mh !== undefined) motor.mh = Math.round(Number(m.mh));
+        if (m.mv !== undefined) motor.mv = Math.round(Number(m.mv));
+        if (m.zd !== undefined) motor.zd = Math.round(Number(m.zd));
+        if (m.zr !== undefined) motor.zr = +Number(m.zr).toFixed(2);
+        cameraSettings[ch] = { ...(cameraSettings[ch] || {}), motor };
+        saveCameraSettings();
+        return json(res, 200, { channel: ch, motor });
+      }
       if (validChannel(ch) && q.ptzSpeed === undefined && Array.isArray(q.zoomAxis)) {
         const a = q.zoomAxis.map(Number);
         if (a.length !== 2 || !a.every((v) => Number.isFinite(v) && v > 0.2 && v < 0.8)) return json(res, 400, { error: 'ajuste inválido' });
