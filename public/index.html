@@ -170,7 +170,7 @@
   #areaTools { position:absolute; left:50%; top:max(12px,env(safe-area-inset-top)); transform:translateX(-50%); z-index:3; display:none; gap:6px; align-items:center; background:rgba(12,15,19,.9); border:1px solid rgba(255,255,255,.18); border-radius:12px; padding:5px 6px 5px 10px; }
   #single.areaZoom #areaTools { display:flex; }
   #areaTools #areaZ { color:var(--accent); font:600 13px system-ui,sans-serif; min-width:28px; text-align:center; }
-  #single.rec #areaTools, #single.rec #areaBox { display:none !important; }
+  #single.rec #areaBox, #single.rec #areaOptical { display:none !important; }
   #backPos { position:absolute; left:50%; top:max(12px,env(safe-area-inset-top)); transform:translateX(-50%); z-index:3; background:rgba(12,15,19,.92); border-color:rgba(255,255,255,.22); }
   #single.rec #backPos { display:none !important; }
 </style>
@@ -253,7 +253,7 @@
       <span id="clipStatus" role="status"></span>
     </div>
   </div>
-  <div id="hint" class="ui">Deslizá ← → para cambiar de cámara, ↓ para volver · "⬚ Zona" para acercar un sector</div>
+  <div id="hint" class="ui">Deslizá ← → para cambiar de cámara, ↓ para volver · Pellizcá o tocá dos veces para acercar</div>
 </div>
 <div id="datePicker" aria-hidden="true">
   <section id="datePickerPanel" role="dialog" aria-modal="true" aria-labelledby="datePickerMonth">
@@ -1048,7 +1048,7 @@ function areaReset() { area.z = 1; area.cx = area.cy = 0.5; area.drag = null; ar
 function setArm(on) {
   area.arm = on;
   $('#drawBtn').classList.toggle('on', on);
-  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Deslizá ← → para cambiar de cámara, ↓ para volver · "⬚ Zona" para acercar un sector';
+  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Deslizá ← → para cambiar de cámara, ↓ para volver · Pellizcá o tocá dos veces para acercar';
 }
 $('#drawBtn').addEventListener('click', () => setArm(!area.arm));
 bigV.addEventListener('pointerdown', (e) => {
@@ -1088,7 +1088,7 @@ bigV.addEventListener('pointercancel', () => { area.drag = null; areaBox.style.d
 // en grabaciones sigue en la misma hora) y hacia abajo vuelve a la grilla.
 let swipe = null;
 bigV.addEventListener('pointerdown', (e) => {
-  if (cur < 0 || area.arm || !e.isPrimary) { swipe = null; return; }
+  if (cur < 0 || area.arm || !e.isPrimary || area.z > 1) { swipe = null; return; }
   swipe = { x0: e.clientX, y0: e.clientY, t0: performance.now(), id: e.pointerId };
 });
 bigV.addEventListener('pointerup', (e) => {
@@ -1107,6 +1107,68 @@ bigV.addEventListener('pointerup', (e) => {
   }
 });
 $('#areaReset').addEventListener('click', areaReset);
+// ---------- Pellizcar para acercar, arrastrar para recorrer, doble toque, rueda del mouse ----------
+// Zoom digital (como el de "Zona"): no mueve la cámara. Con la imagen acercada, un dedo la recorre en vez
+// de cambiar de cámara. Doble toque: acerca 2,5× ahí, o quita el zoom si ya estaba acercada.
+const pinch = { pts: new Map(), start: null, pan: null, lastTap: null };
+// Punto de la imagen (0-1) que está en (u, v) de la pantalla, con el zoom actual.
+function areaPoint(u, v) { const W = bigV.clientWidth, H = bigV.clientHeight; return [area.cx + (u - W / 2) / (area.z * W), area.cy + (v - H / 2) / (area.z * H)]; }
+// Pone el zoom en z dejando el punto p de la imagen debajo de (u, v), sin mostrar bordes negros.
+function areaZoomTo(z, p, u, v) {
+  const W = bigV.clientWidth, H = bigV.clientHeight;
+  z = Math.min(8, Math.max(1, z));
+  if (z < 1.03) return areaReset();
+  const m = 0.5 / z, cl = (x) => Math.min(1 - m, Math.max(m, x));
+  area.z = z; area.cx = cl(p[0] - (u - W / 2) / (z * W)); area.cy = cl(p[1] - (v - H / 2) / (z * H));
+  areaApply();
+}
+const bigXY = (e) => [e.clientX - bigV.offsetLeft, e.clientY - bigV.offsetTop];
+function pinchBase() { // reinicia la referencia con los dedos que siguen apoyados
+  const P = [...pinch.pts.values()];
+  pinch.start = pinch.pan = null;
+  if (P.length >= 2) {
+    const mu = (P[0][0] + P[1][0]) / 2, mv = (P[0][1] + P[1][1]) / 2;
+    pinch.start = { d: Math.hypot(P[0][0] - P[1][0], P[0][1] - P[1][1]) || 1, z: area.z, p: areaPoint(mu, mv) };
+  } else if (P.length === 1 && area.z > 1) pinch.pan = { p: areaPoint(P[0][0], P[0][1]) };
+}
+bigV.addEventListener('pointerdown', (e) => {
+  if (cur < 0 || area.arm || !single.classList.contains('on')) return;
+  pinch.pts.set(e.pointerId, bigXY(e));
+  try { bigV.setPointerCapture(e.pointerId); } catch (z) {}
+  if (pinch.pts.size > 1) swipe = null; // dos dedos: es zoom, no cambio de cámara
+  pinchBase();
+});
+bigV.addEventListener('pointermove', (e) => {
+  if (!pinch.pts.has(e.pointerId)) return;
+  pinch.pts.set(e.pointerId, bigXY(e));
+  const P = [...pinch.pts.values()];
+  if (pinch.start && P.length >= 2) {
+    const mu = (P[0][0] + P[1][0]) / 2, mv = (P[0][1] + P[1][1]) / 2, d = Math.hypot(P[0][0] - P[1][0], P[0][1] - P[1][1]);
+    areaZoomTo(pinch.start.z * d / pinch.start.d, pinch.start.p, mu, mv); e.preventDefault();
+  } else if (pinch.pan && P.length === 1) { areaZoomTo(area.z, pinch.pan.p, P[0][0], P[0][1]); e.preventDefault(); }
+});
+function pinchEnd(e, tap) {
+  if (!pinch.pts.has(e.pointerId)) return;
+  const was = pinch.pts.size, [u, v] = pinch.pts.get(e.pointerId);
+  pinch.pts.delete(e.pointerId);
+  pinchBase();
+  if (!tap || was !== 1) { pinch.lastTap = null; return; }
+  const now = performance.now(), L = pinch.lastTap;
+  if (L && now - L.t < 350 && Math.hypot(u - L.u, v - L.v) < 40) {
+    pinch.lastTap = null;
+    if (area.z > 1) areaReset(); else areaZoomTo(2.5, areaPoint(u, v), u, v);
+  } else pinch.lastTap = { t: now, u, v };
+}
+bigV.addEventListener('pointerdown', (e) => { if (pinch.pts.has(e.pointerId)) pinch.downAt = bigXY(e); });
+bigV.addEventListener('pointerup', (e) => { const d = pinch.downAt, [u, v] = bigXY(e); pinchEnd(e, !!d && Math.hypot(u - d[0], v - d[1]) < 12); });
+bigV.addEventListener('pointercancel', (e) => pinchEnd(e, false));
+bigV.addEventListener('wheel', (e) => {
+  if (cur < 0 || area.arm || !single.classList.contains('on')) return;
+  e.preventDefault();
+  const [u, v] = bigXY(e);
+  areaZoomTo(area.z * Math.exp(-e.deltaY * 0.0015), areaPoint(u, v), u, v);
+}, { passive: false });
+document.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari: que no agrande la página entera
 ///////////// "Acercar cámara": centra el punto marcado con el motor y da el zoom óptico, guiándose por la imagen.
 // Medido en estas cámaras: el lente aumenta ~3,9× y llega al tope en 2-3 s, pero NO acerca hacia el centro
 // de la imagen sino hacia un punto propio de cada cámara (el "eje del zoom", corrido unos puntos; en la
