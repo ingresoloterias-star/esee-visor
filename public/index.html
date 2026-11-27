@@ -253,7 +253,7 @@
       <span id="clipStatus" role="status"></span>
     </div>
   </div>
-  <div id="hint" class="ui">Deslizá para cambiar de cámara · "⬚ Zona" para acercar un sector · Atrás: volver</div>
+  <div id="hint" class="ui">Deslizá ← → para cambiar de cámara, ↓ para volver · "⬚ Zona" para acercar un sector</div>
 </div>
 <div id="datePicker" aria-hidden="true">
   <section id="datePickerPanel" role="dialog" aria-modal="true" aria-labelledby="datePickerMonth">
@@ -592,7 +592,7 @@ function playBig() {
   bigConn.start();
   $('#hd').classList.toggle('on', hd);
 }
-function openCam(i, push = true) {
+function openCam(i, push = true, recAt = null) { // recAt: { t, zoom } abre directo en grabaciones a esa hora
   closeCameraSettings(); presetClose();
   recExit(false); cur = i; hd = false; stopGrid();
   const c = cameras[i];
@@ -606,7 +606,7 @@ function openCam(i, push = true) {
   $('#settings').style.display = '';
   micStop(); $('#mic').style.display = micOK ? '' : 'none';
   buildActions(c);
-  single.classList.add('on'); playBig(); wake();
+  single.classList.add('on'); if (recAt) { if (bigConn) { bigConn.stop(); bigConn = null; } recEnter(recAt); } else playBig(); wake();
   if (push) history.pushState({ cam: i }, '');
 }
 function closeCam() {
@@ -1048,7 +1048,7 @@ function areaReset() { area.z = 1; area.cx = area.cy = 0.5; area.drag = null; ar
 function setArm(on) {
   area.arm = on;
   $('#drawBtn').classList.toggle('on', on);
-  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Deslizá para cambiar de cámara · "⬚ Zona" para acercar un sector · Atrás: volver';
+  $('#hint').textContent = on ? 'Dibujá la zona que querés acercar' : 'Deslizá ← → para cambiar de cámara, ↓ para volver · "⬚ Zona" para acercar un sector';
 }
 $('#drawBtn').addEventListener('click', () => setArm(!area.arm));
 bigV.addEventListener('pointerdown', (e) => {
@@ -1084,20 +1084,27 @@ bigV.addEventListener('pointerup', (e) => {
   setArm(false); // se desactiva solo tras dibujar uno; se vuelve a tocar "Zona" para otro
 });
 bigV.addEventListener('pointercancel', () => { area.drag = null; areaBox.style.display = 'none'; swipe = null; });
-// Deslizar a izquierda/derecha (con "Zona" apagado) pasa a la cámara siguiente/anterior, dando la vuelta.
+// Gestos con "Zona" apagado: izquierda/derecha pasa a la cámara siguiente/anterior (dando la vuelta;
+// en grabaciones sigue en la misma hora) y hacia abajo vuelve a la grilla.
 let swipe = null;
 bigV.addEventListener('pointerdown', (e) => {
-  if (rec.on || cur < 0 || area.arm || !e.isPrimary || cameras.length < 2) { swipe = null; return; }
+  if (cur < 0 || area.arm || !e.isPrimary) { swipe = null; return; }
   swipe = { x0: e.clientX, y0: e.clientY, t0: performance.now(), id: e.pointerId };
 });
 bigV.addEventListener('pointerup', (e) => {
   const s = swipe; swipe = null;
-  if (!s || e.pointerId !== s.id || rec.on || cur < 0 || area.arm) return;
-  const dx = e.clientX - s.x0, dy = e.clientY - s.y0;
-  if (Math.abs(dx) < Math.max(60, bigV.clientWidth * 0.12) || Math.abs(dx) < Math.abs(dy) * 1.5 || performance.now() - s.t0 > 1500) return;
-  const n = cameras.length, next = (cur + (dx < 0 ? 1 : -1) + n) % n;
-  ptzStop(); openCam(next, false); select(next);
-  if (history.state && history.state.cam !== undefined) history.replaceState({ cam: next }, '');
+  if (!s || e.pointerId !== s.id || cur < 0 || area.arm || performance.now() - s.t0 > 1500) return;
+  const dx = e.clientX - s.x0, dy = e.clientY - s.y0, ax = Math.abs(dx), ay = Math.abs(dy);
+  if (ax >= Math.max(60, bigV.clientWidth * 0.12) && ax >= ay * 1.5 && cameras.length > 1) {
+    const n = cameras.length, next = (cur + (dx < 0 ? 1 : -1) + n) % n;
+    ptzStop();
+    if (rec.on) { const t = rec.pendingT !== null ? rec.pendingT : recWall(); openCam(next, false, { t, zoom: rec.zoom }); }
+    else openCam(next, false);
+    select(next);
+    if (history.state && history.state.cam !== undefined) history.replaceState({ cam: next }, '');
+  } else if (dy > 0 && ay >= Math.max(80, bigV.clientHeight * 0.15) && ay >= ax * 1.5) {
+    if (history.state && history.state.cam !== undefined) history.back(); else closeCam();
+  }
 });
 $('#areaReset').addEventListener('click', areaReset);
 ///////////// "Acercar cámara": centra el punto marcado con el motor y da el zoom óptico, guiándose por la imagen.
@@ -1716,17 +1723,20 @@ function recTick() {
   recDraw();
 }
 
-async function recEnter() {
+async function recEnter(at = null) { // at: { t, zoom } para entrar a una hora dada (al cambiar de cámara)
   if (cur < 0 || rec.on) return;
   ptzStop(); micStop(); areaReset(); if (bigConn) { bigConn.stop(); bigConn = null; }
-  rec.on = true; rec.gen++; rec.zoom = 0; rec.speed = 0; rec.pendingT = null; rec.scrubW0 = null; rec.segs = []; rec.events = []; rec.clipStart = rec.clipEnd = null; clipUpdate();
+  rec.on = true; rec.gen++; rec.zoom = at ? at.zoom : 0; rec.speed = 0; rec.pendingT = null; rec.scrubW0 = null; rec.segs = []; rec.events = []; rec.clipStart = rec.clipEnd = null; clipUpdate();
   single.classList.add('rec'); $('#rSpeed').textContent = '1x'; recSetPlaying(true);
   rec.nowBase = Date.now() / 1000 - new Date().getTimezoneOffset() * 60; rec.nowAt = performance.now();
-  rec.day = Math.floor(rec.nowBase / 86400) * 86400; rec.cursor = rec.target = rec.nowBase - 90;
+  const start = at ? Math.min(at.t, rec.nowBase - 8) : rec.nowBase - 90; // si no, un minuto y medio atrás
+  rec.day = Math.floor(start / 86400) * 86400; rec.cursor = rec.target = start;
   clearInterval(rec.timer); rec.timer = setInterval(recTick, 250);
   recDraw();
+  const gen = rec.gen;
+  if (at) recPlay(start); // a una hora dada se arranca ya, sin esperar la lista del día
   await recLoadDay();
-  if (rec.on) recPlay(recNow() - 90); // arrancar un minuto y medio atrás
+  if (rec.on && !at && gen === rec.gen) recPlay(recNow() - 90);
 }
 function recExit(resumeLive = true) {
   if (!rec.on) return;
