@@ -22,6 +22,8 @@
   .tile .name, #title { position:absolute; left:8px; top:8px; padding:3px 9px; border-radius:6px; background:var(--glass); font-weight:600; font-size:13px; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
   .state { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); font-size:13px; pointer-events:none; text-align:center; padding:12px; }
   .state.hide { display:none; }
+  .state.corte { background:rgba(0,0,0,.62); color:#fff; font-weight:600; text-wrap:balance; }
+  #bigState.corte { font-size:17px; }
   @media (orientation:portrait) and (max-width:700px) { #grid { --cols:1 !important; grid-auto-rows:max-content; align-content:start; } .tile { height:calc((100vw - 16px) * 9 / 16); } }
 
   #single { position:fixed; inset:0; background:#000; display:none; overflow:hidden; }
@@ -37,9 +39,9 @@
   #top { position:absolute; right:max(12px,env(safe-area-inset-right)); top:max(12px,env(safe-area-inset-top)); display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; max-width:calc(100vw - 170px); }
   #top .btn { height:38px; min-width:38px; padding:0 10px; font-size:13px; border-radius:10px; touch-action:manipulation; }
   #settings { font-size:19px !important; }
-  #camSettings { position:fixed; inset:0; z-index:12; display:none; align-items:center; justify-content:center; padding:20px; background:rgba(0,0,0,.68); }
+  #camSettings { position:fixed; inset:0; z-index:12; display:none; align-items:center; justify-content:center; padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom)); background:rgba(0,0,0,.68); }
   #camSettings.open { display:flex; }
-  #camSettingsPanel { width:min(380px,100%); padding:20px; border:1px solid rgba(255,255,255,.16); border-radius:18px; background:#14181d; box-shadow:0 18px 60px rgba(0,0,0,.55); }
+  #camSettingsPanel { width:min(380px,100%); max-height:100%; overflow-y:auto; overscroll-behavior:contain; scrollbar-color:#3a424d transparent; padding:20px; border:1px solid rgba(255,255,255,.16); border-radius:18px; background:#14181d; box-shadow:0 18px 60px rgba(0,0,0,.55); }
   #camSettingsHead { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:24px; }
   #camSettingsTitle { margin:0; font-size:18px; font-weight:650; }
   #camSettingsClose { min-width:38px; width:38px; height:38px; padding:0; touch-action:manipulation; }
@@ -57,6 +59,12 @@
   .eweField select, .eweField input { font:15px system-ui,sans-serif; padding:10px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
   #eweButtons { display:flex; gap:8px; margin-top:4px; }
   #eweButtons .btn { height:42px; padding:0 16px; touch-action:manipulation; }
+  #avSection { margin-top:20px; border-top:1px solid rgba(255,255,255,.1); padding-top:16px; }
+  #avTitle { font-weight:600; margin-bottom:6px; }
+  #avMsg { color:var(--dim); font-size:13px; }
+  #avBtns { display:flex; gap:8px; margin-top:10px; }
+  #avBtns .btn { height:42px; padding:0 16px; touch-action:manipulation; }
+  #avBtns .btn:disabled { opacity:.5; }
   #updSection { margin-top:20px; border-top:1px solid rgba(255,255,255,.1); padding-top:16px; }
   #updBtn { height:42px; padding:0 16px; touch-action:manipulation; }
   #updMsg { color:var(--dim); font-size:13px; margin-top:8px; min-height:1.2em; }
@@ -319,6 +327,11 @@
         <div id="eweButtons"><button class="btn on" id="eweSave">Guardar botón</button><button class="btn" id="eweRemove">Quitar</button></div>
       </div>
     </div>
+    <div id="avSection">
+      <div id="avTitle">Avisos en este dispositivo</div>
+      <div id="avMsg" role="status"></div>
+      <div id="avBtns"><button class="btn on" id="avOn">Activar avisos</button><button class="btn" id="avTest">Probar</button><button class="btn" id="avOff">Desactivar</button></div>
+    </div>
     <div id="updSection">
       <button class="btn" id="updBtn">Buscar actualización del visor</button>
       <div id="updMsg"></div>
@@ -356,6 +369,9 @@ class Sink {
   constructor(video, stateEl) {
     this.video = video; this.stateEl = stateEl; this.ms = null; this.sb = null; this.queue = [];
     this.meta = null; this.initSeg = null; this.gop = []; this.active = true; this.fails = 0; this.failAt = 0;
+    this.last = 0;      // cuándo llegó la última imagen
+    this.nuevo = false; // hay que rearmar con el próximo cuadro completo; hasta entonces queda lo último en pantalla
+    this.texto = null; this.aviso = '';
     this.n = { seek: 0, wait: 0, stall: 0, err: 0, build: 0, appendErr: 0, bytes: 0 };
     video.addEventListener('waiting', () => this.n.wait++); video.addEventListener('stalled', () => this.n.stall++); video.addEventListener('error', () => this.n.err++);
   }
@@ -365,7 +381,13 @@ class Sink {
     const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : {};
     return Object.assign({ a: this.active ? 1 : 0, t: +v.currentTime.toFixed(2), rs: v.readyState, p: v.paused ? 1 : 0, w: v.videoWidth, nr: b.length, r: r.join(' '), fr: q.totalVideoFrames, dr: q.droppedVideoFrames, e: v.error ? v.error.code + ':' + v.error.message : undefined, le: this.lastErr, fails: this.fails }, this.n);
   }
-  say(t) { if (this.stateEl) { this.stateEl.textContent = t || ''; this.stateEl.classList.toggle('hide', !t); } }
+  say(t) { t = t || ''; if (t !== this.texto) { this.texto = t; this.pintar(); } }
+  // Lo que se ve no es en vivo: tapa a los demás textos y oscurece la última imagen, hasta que llega una nueva
+  avisar(t) { if (t !== this.aviso) { this.aviso = t; this.pintar(); } }
+  pintar() {
+    const el = this.stateEl, t = this.aviso || this.texto || '';
+    if (el) { el.textContent = t; el.classList.toggle('hide', !t); el.classList.toggle('corte', !!this.aviso); }
+  }
 
   // Apaga el decodificador (no borra lo guardado)
   teardown() {
@@ -375,8 +397,8 @@ class Sink {
     if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
     this.video.removeAttribute('src'); try { this.video.load(); } catch (e) {}
   }
-  // Olvida todo (al cortar la conexión)
-  clear() { this.teardown(); this.meta = null; this.initSeg = null; this.gop = []; this.fails = 0; this.gaveUp = false; }
+  // Olvida todo (al dejar de mirar esta cámara)
+  clear() { this.teardown(); this.meta = null; this.initSeg = null; this.gop = []; this.fails = 0; this.gaveUp = false; this.last = 0; this.nuevo = false; this.avisar(''); }
 
   setActive(on) {
     if (this.active === on) return;
@@ -413,13 +435,14 @@ class Sink {
     this.recoverTimer = setTimeout(() => this.build(), 1500 * this.fails);
   }
 
-  onMeta(meta) { this.meta = meta; this.initSeg = null; this.gop = []; this.teardown(); }
-  onInit(payload) { this.initSeg = payload; this.build(); }
+  onMeta(meta) { this.meta = meta; this.initSeg = null; this.gop = []; }
+  onInit(payload) { this.initSeg = payload; this.nuevo = true; this.gaveUp = false; this.fails = 0; } // conexión nueva: otra oportunidad
   onFrag(payload, key) {
-    this.n.bytes += payload.length;
+    this.n.bytes += payload.length; this.last = Date.now();
     if (key) this.gop = [];
     if (this.gop.length < 400) this.gop.push(payload);
-    if (this.sb || (this.ms && this.queue.length)) { this.queue.push(payload); this.pump(); }
+    if (this.nuevo) { if (key) { this.nuevo = false; this.build(); } } // build() ya incluye este cuadro
+    else if (this.sb || (this.ms && this.queue.length)) { this.queue.push(payload); this.pump(); }
   }
   pump() {
     const sb = this.sb;
@@ -442,25 +465,53 @@ class Sink {
 
 // ---------- Conexión: una sola descarga trae todas las cámaras pedidas ----------
 class Conn {
-  constructor(specs, sinks, audio) { this.specs = specs; this.sinks = sinks; this.audio = !!audio; this.alive = false; }
-  start() { if (this.alive) return; this.alive = true; this.sinks.forEach((s) => s.say("Conectando…")); this.run(); }
+  constructor(specs, sinks, audio) { this.specs = specs; this.sinks = sinks; this.audio = !!audio; this.alive = false; this.gen = 0; }
+  start() {
+    if (this.alive) return;
+    this.alive = true; this.inicio = this.rx = this.visto = Date.now(); this.perdida = 0; this.paciencia = 8000; this.dvr = 1; this.sin = {};
+    this.sinks.forEach((s) => { s.last = 0; s.avisar(''); s.say("Conectando…"); });
+    this.timer = setInterval(() => this.vigilar(), 700);
+    this.run();
+  }
   stop() {
-    this.alive = false; clearInterval(this.timer); clearTimeout(this.again);
+    this.alive = false; this.gen++; clearInterval(this.timer); clearTimeout(this.again);
     if (this.abort) this.abort.abort();
     this.sinks.forEach((s) => s.clear());
   }
+  // Cada 0,7 s: mantiene el video cerca del vivo y, si lo que se ve no es en vivo, lo dice
+  vigilar() {
+    const t = Date.now(), dormido = t - this.visto > 3000; this.visto = t;
+    this.sinks.forEach((s) => s.chase());
+    // El equipo estuvo suspendido: lo que se ve es viejo, pero antes de darla por perdida la conexión tiene su tiempo
+    if (dormido && !this.perdon) { this.perdon = true; this.perdida = this.inicio = this.rx = t; }
+    // El servidor manda algo cada 2,5 s aunque no haya imagen: si no llega nada, la conexión está muerta aunque nadie la haya
+    // cortado (se apagó la PC, se fue el Wi-Fi). Se la descarta y run() vuelve a intentar.
+    if (this.abort && t - this.rx > (this.conectada ? 8000 : this.paciencia)) this.abort.abort();
+    this.sinks.forEach((s, i) => {
+      s.avisar(this.motivo(s, i, t));
+      // la imagen flotante no puede mostrar el aviso: mejor sin imagen que una vieja que parece en vivo
+      if (s.aviso && s.ms && s.video === bigV && inPip() && t - s.last > 8000) { s.teardown(); s.nuevo = true; }
+    });
+  }
+  motivo(s, i, t) { // por qué no hay imagen en vivo, o '' si la hay (o si recién empieza)
+    const sin = MS ? this.sin[i] : (allCameras.find((c) => c.channel === this.specs[i][0]) || {}).sinSenal;
+    const quieto = t - Math.max(s.last, this.inicio);
+    if (sin && quieto > 1000) return sin;
+    if (quieto > (MS ? 8000 : 15000)) return (this.conectada && !this.dvr ? 'El DVR no responde. ' : 'Sin conexión. ') + (s.last ? 'Esta imagen no es en vivo' : 'Reintentando…');
+    return s.last && this.perdida > s.last ? 'Reconectando…' : '';
+  }
   async run() {
+    const g = ++this.gen, sigue = () => this.alive && g === this.gen;
     if (!MS) { // iPhone antiguo: sin MSE, usar HLS nativo (unos segundos de demora)
       this.sinks.forEach((s, i) => {
         const v = s.video; v.src = `/hls/${this.specs[i][0]}/${this.specs[i][1]}/index.m3u8`;
         v.onplaying = () => s.say(""); v.onerror = () => { if (this.alive) setTimeout(() => { if (this.alive) { v.load(); v.play().catch(() => {}); } }, 2000); };
+        v.ontimeupdate = () => { if (v.currentTime !== s.pos) { s.pos = v.currentTime; s.last = Date.now(); } };
         v.play().catch(() => {});
       });
       return;
     }
-    this.abort = new AbortController();
-    clearInterval(this.timer);
-    this.timer = setInterval(() => this.sinks.forEach((s) => s.chase()), 700);
+    this.abort = new AbortController(); this.conectada = false; this.rx = Date.now();
     try {
       const resp = await fetch("/live?s=" + this.specs.map((x) => x.join(":")).join(",") + (this.audio ? "&a=1" : ""), { signal: this.abort.signal, cache: "no-store" });
       if (!resp.ok || !resp.body) throw new Error("sin respuesta");
@@ -468,7 +519,9 @@ class Conn {
       let buf = new Uint8Array(0);
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || !sigue()) break;
+        this.rx = Date.now(); this.perdon = false;
+        if (!this.conectada) { this.conectada = true; this.inicio = this.rx; this.paciencia = 8000; }
         if (buf.length) { const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb; } else buf = value;
         let off = 0;
         while (buf.length - off >= 6) {
@@ -476,16 +529,18 @@ class Conn {
           if (buf.length - off - 4 < len) break;
           const type = buf[off + 4], sink = this.sinks[buf[off + 5]], payload = buf.slice(off + 6, off + 4 + len);
           off += 4 + len;
+          if (type === 9) { const e = JSON.parse(new TextDecoder().decode(payload)); this.dvr = e.dvr; this.sin = e.sin || {}; }
           if (!sink) continue;
           if (type === 0) sink.onMeta(JSON.parse(new TextDecoder().decode(payload))); else if (type === 1) sink.onInit(payload); else if (type === 6) soundFeed(payload); else sink.onFrag(payload, type === 3);
         }
         buf = buf.subarray(off);
       }
     } catch (e) { /* cae a reintento */ }
-    clearInterval(this.timer);
-    if (!this.alive) return;
-    this.sinks.forEach((s) => { s.clear(); s.say("Reconectando…"); });
-    this.again = setTimeout(() => this.alive && this.run(), 1500);
+    if (!sigue()) return;
+    // Se cortó: queda a la vista lo último que llegó, avisando que no es en vivo, y se vuelve a intentar. Con una red lenta
+    // cada intento espera un poco más (hasta 20 s), para no cortarlo justo cuando iba a entrar.
+    this.conectada = false; this.dvr = 1; this.sin = {}; this.perdida = Date.now(); this.paciencia = Math.min(20000, this.paciencia + 4000);
+    this.again = setTimeout(() => sigue() && this.run(), 1500);
   }
 }
 
@@ -598,7 +653,7 @@ function freezeShow() {
   try { freeze.getContext('2d').drawImage(v, 0, 0); } catch (e) { return; }
   freeze.style.transition = 'none'; freeze.style.transformOrigin = v.style.transformOrigin; freeze.style.transform = v.style.transform;
   freeze.style.display = 'block'; freeze.on = true;
-  clearTimeout(freezeTimer); freezeTimer = setTimeout(freezeHide, 8000);
+  clearTimeout(freezeTimer); freezeTimer = setTimeout(() => { freezeHide(); bigSink.last = 0; }, 8000);
 }
 function freezeHide() { clearTimeout(freezeTimer); if (freeze.on) { freeze.on = false; freeze.style.display = 'none'; } }
 $('#big').addEventListener('loadeddata', () => {
@@ -632,10 +687,14 @@ function hdToggle() {
 }
 function playBig(keepFrame = false) { // keepFrame: cambio de calidad de la misma cámara
   if (keepFrame) freezeShow(); else freezeHide();
+  const { last, aviso } = bigSink;
   if (bigConn) bigConn.stop();
   bigConn = new Conn([[cameras[cur].channel, hdOn() ? 0 : 1]], [bigSink], sound.on);
   bigConn.start();
-  if (freeze.on) bigSink.say('');
+  if (freeze.on) { // sigue a la vista la misma imagen: si ya era vieja, que lo siga diciendo
+    bigSink.say(''); if (last) bigSink.last = bigConn.inicio = last;
+    if (aviso) { bigConn.perdida = Date.now(); bigSink.avisar(aviso); }
+  }
   $('#hd').classList.toggle('on', hdOn());
   areaLabel();
 }
@@ -685,7 +744,7 @@ function openCameraSettings() {
   ptzSpeedInput.value = String(savedPtzSpeed); ptzSpeedValue.value = String(savedPtzSpeed);
   $('#camSettingsNote').textContent = 'Se guarda para esta cámara y se comparte con los demás dispositivos.';
   camSettings.classList.add('open'); camSettings.setAttribute('aria-hidden', 'false');
-  loadEwe(cam.channel);
+  loadEwe(cam.channel); avPintar();
   $('#camSettingsClose').focus();
 }
 
@@ -2096,6 +2155,63 @@ document.addEventListener('visibilitychange', () => {
   if (store.get('faceId') && hiddenAt && Date.now() - hiddenAt > 300000 && !inPip()) { sess.del('unlocked'); location.reload(); }
 });
 
+// ---------- Avisos en este dispositivo (notificaciones) ----------
+// El servidor avisa si una cámara queda 5 minutos sin señal, y cuando vuelve, aunque el visor esté cerrado. Se activan una vez
+// por dispositivo. El navegador lo permite solo por https y, en el iPhone, solo abriendo el visor desde el ícono de inicio.
+const avPuede = !!(window.isSecureContext && navigator.serviceWorker && window.PushManager && window.Notification);
+const iPhone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function avPedir(ruta, datos) {
+  const r = await fetch('/api/avisos' + ruta, datos ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) } : { cache: 'no-store' });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'el servidor respondió ' + r.status);
+  return j;
+}
+async function avSub() { const reg = await navigator.serviceWorker.getRegistration('/'); return reg ? reg.pushManager.getSubscription() : null; }
+// Anota este dispositivo en el servidor. Si el servidor cambió su clave, lo anterior ya no sirve y se hace de nuevo.
+async function avAnotar() {
+  await navigator.serviceWorker.register('/sw.js');
+  const reg = await navigator.serviceWorker.ready, { clave } = await avPedir('');
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== clave) { await sub.unsubscribe(); sub = null; }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(clave) });
+  const { endpoint, keys } = sub.toJSON();
+  await avPedir('/alta', { endpoint, keys, origen: location.origin, nombre: iPhone ? 'iPhone / iPad' : /Android/.test(navigator.userAgent) ? 'Android' : 'computadora' });
+  store.set('avisos', '1');
+  return endpoint;
+}
+async function avPintar(dice = '') {
+  let no = '', on = false;
+  if (iPhone && !homeScreenApp) no = 'En el iPhone se activan abriendo el visor desde su ícono en la pantalla de inicio.';
+  else if (!window.isSecureContext) no = 'Se activan entrando por la dirección https (la de Tailscale), por ejemplo desde el celular.';
+  else if (!avPuede) no = 'Este navegador no puede recibir avisos.';
+  else if (Notification.permission === 'denied') no = 'Están bloqueados para el visor. ' + (iPhone ? 'Habilitalos en Ajustes → Notificaciones → Cámaras.' : 'Habilitá las notificaciones de esta página en el navegador.');
+  else on = !!store.get('avisos') && !!(await avSub().catch(() => null));
+  $('#avMsg').textContent = dice || no || (on ? 'Activados: si una cámara queda 5 minutos sin señal, te llega una notificación, y otra cuando vuelve.' : 'Una notificación si una cámara queda 5 minutos sin señal, y otra cuando vuelve.');
+  $('#avBtns').style.display = no ? 'none' : ''; $('#avOn').style.display = on ? 'none' : ''; $('#avTest').style.display = $('#avOff').style.display = on ? '' : 'none';
+}
+function avBoton(id, hacer) { // mientras trabaja no se puede volver a tocar; al final se muestra lo que haya pasado
+  $(id).addEventListener('click', async () => {
+    const botones = [...$('#avBtns').children]; botones.forEach((b) => { b.disabled = true; });
+    let dice; try { dice = await hacer(); } catch (e) { dice = 'No se pudo: ' + e.message; }
+    botones.forEach((b) => { b.disabled = false; }); await avPintar(dice);
+  });
+}
+// El servicio de notificaciones del navegador a veces tarda, o no contesta nunca: que no quede "Activando…" para siempre
+const avTope = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('el servicio de notificaciones no contestó. Probá de nuevo.')), 60000))]);
+const avProbar = async (endpoint) => { await avPedir('/prueba', { endpoint }); return 'Te mandé uno de prueba: tiene que llegarte en unos segundos.'; };
+avBoton('#avOn', async () => {
+  const permiso = await Notification.requestPermission(); // primero y dentro del toque: el iPhone no deja pedirlo de otra forma
+  if (permiso !== 'granted') return permiso === 'denied' ? '' : 'No se activaron: falta aceptar el permiso.';
+  $('#avMsg').textContent = 'Activando…';
+  const endpoint = await avTope(avAnotar());
+  try { return 'Activados. ' + await avProbar(endpoint); } catch (e) { return 'Quedaron activados, pero la prueba no salió: ' + e.message; }
+});
+avBoton('#avTest', async () => { $('#avMsg').textContent = 'Mandando…'; return avProbar(await avTope(avAnotar())); });
+avBoton('#avOff', async () => {
+  const sub = await avSub(); store.set('avisos', '');
+  if (sub) { await sub.unsubscribe(); await avPedir('/baja', { endpoint: sub.endpoint }).catch(() => {}); } // si el servidor no se entera, lo borra solo cuando el próximo rebote
+});
+
 // ---------- Arranque y actualización automática ----------
 async function info() { const r = await fetch('/api/info', { cache: 'no-store' }); if (r.status === 401) { location.reload(); throw new Error('pin'); } return r.json(); }
 async function boot() {
@@ -2108,6 +2224,7 @@ async function boot() {
       select(requestedCam); openCam(requestedCam, false);
     } else startGrid();
     faceOffer(i.pin);
+    if (avPuede && store.get('avisos') && Notification.permission === 'granted') avAnotar().catch(() => {}); // por si el navegador o el servidor lo olvidaron
   } catch (e) { grid.innerHTML = '<div class="state">No se pudo conectar con el servidor. Reintentando…</div>'; setTimeout(boot, 3000); }
 }
 setInterval(() => {

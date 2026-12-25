@@ -4,6 +4,10 @@ passkeys.json
 camera-settings.json
 actions.json
 ewelink.json
+# Estado propio de cada instalación: qué cámaras están caídas, y la clave y los dispositivos de los avisos
+salud.json
+avisos.json
+avisos.json.tmp
 
 bin/
 capturas/

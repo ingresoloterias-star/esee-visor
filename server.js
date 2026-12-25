@@ -10,6 +10,8 @@ const { Kp2pClient, PTZ } = require('./lib/kp2p');
 const { Fmp4Muxer, TIMESCALE } = require('./lib/fmp4');
 const { RecSearch, replay, replayIdle, dvrNow } = require('./lib/recordings');
 const { buildZip } = require('./lib/zip');
+const { Vigia, Revisor, GUARDADO } = require('./lib/salud');
+const { Avisos } = require('./lib/push');
 const crypto = require('crypto');
 
 const ROOT = __dirname;
@@ -30,6 +32,8 @@ const VERSION = (() => {
 })();
 const log = (...a) => console.log(new Date().toLocaleTimeString(), ...a);
 const clipJobs = new Map();
+// Mientras se prepara una descarga no hay que pedirle nada más al DVR: la puede cortar por la mitad
+const bajando = () => [...clipJobs.values()].some((j) => j.status === 'preparing');
 
 // Actualización automática (solo si se inició con iniciar.bat): cada 10 minutos mira GitHub;
 // si hay cambios, el servidor se cierra y iniciar.bat baja la versión nueva y lo reinicia.
@@ -55,6 +59,10 @@ if (process.env.ESEE_AUTOUPDATE === '1') {
 
 const IDLE_MS = 12000;      // cuánto sigue abierto un canal sin espectadores
 const HLS_KEEP = 6;         // segmentos HLS guardados por canal
+const VIEJO_MS = 8000;      // lo último que llegó hace más que esto no se le manda a quien recién entra: no es en vivo
+const CALLADO_MS = 12000;   // sin imagen este tiempo: se le pide de nuevo al DVR (abrir otras cámaras lo frena hasta 7 s)
+const SIN_SENAL_MS = 20000; // cada cuánto se vuelve a probar una cámara que está sin señal
+const DVR_MUDO_MS = 20000;  // sin video el DVR manda algo cada 10 s: si no, está apagado o colgado
 
 // ---------- Un canal+calidad en reproducción ----------
 class Feed {
@@ -66,6 +74,11 @@ class Feed {
     this.segs = [];           // HLS: [{ n, dur, data }]
     this.cur = null; this.segN = 0;
     this.lastUse = Date.now(); this.frames = 0;
+    this.ultimo = 0;          // cuándo llegó la última imagen de verdad
+    this.placa = 0;           // cuándo llegó la placa de "sin señal" (0 si después hubo imagen)
+    this.hora = 0;            // hora del cuadro más nuevo que llegó, según el DVR
+    this.primera = 0;         // y la del primero
+    this.abierto = Date.now(); // cuándo se le pidió al DVR por última vez
   }
 
   meta() { return Buffer.from(JSON.stringify({ codec: this.mux.codec, width: this.mux.width, height: this.mux.height })); }
@@ -82,7 +95,7 @@ class Feed {
     this.clients.add(client); this.lastUse = Date.now();
     if (this.mux.init) {
       Feed.write(client, 0, this.meta()); Feed.write(client, 1, this.mux.init);
-      this.gop.forEach((f, i) => Feed.write(client, i === 0 ? 3 : 2, f));
+      if (Date.now() - this.ultimo < VIEJO_MS) this.gop.forEach((f, i) => Feed.write(client, i === 0 ? 3 : 2, f));
     }
     client.res.on('close', () => { this.clients.delete(client); this.lastUse = Date.now(); });
   }
@@ -95,6 +108,14 @@ class Feed {
   }
 
   push(frame) {
+    // Hora 0: no es la cámara, es la placa negra que manda el DVR cuando no le llega señal
+    if (frame.ts === 0) { this.placa = Date.now(); this.cortar(); return; }
+    // Solo cuenta lo que es más nuevo que lo último que llegó: cuando una cámara deja de mandar, el DVR repite el último
+    // cuadro, y al pedirla de nuevo manda primero lo que tenía guardado. (Mucho para atrás es que le cambiaron la hora.)
+    const atras = this.hora - frame.ts;
+    if (atras >= 0 && atras < 10000) return;
+    this.primera = this.primera || frame.ts; this.hora = frame.ts;
+    this.placa = 0; this.ultimo = Date.now();
     const r = this.mux.push(frame);
     if (r.newInit) {
       // formato nuevo (o reinicio): el navegador rearma su reproductor al recibir el tipo 0
@@ -128,7 +149,11 @@ class Feed {
     }
   }
 
-  reset() { this.mux.reset(); this.gop = []; this.segs = []; this.cur = null; this.frames = 0; }
+  // Da imagen ahora, y no es solo lo que el DVR tenía guardado de cuando andaba
+  anda() { return !this.placa && Date.now() - this.ultimo < 10000 && this.hora - this.primera > GUARDADO; }
+
+  cortar() { this.mux.cortar(); this.gop = []; this.segs = []; this.cur = null; }
+  reset() { this.cortar(); this.mux.reset(); this.frames = 0; this.placa = 0; }
 }
 
 // ---------- Una conexión al DVR por calidad (0 = alta, 1 = baja) ----------
@@ -140,7 +165,7 @@ class DvrLink {
     if (!f) {
       f = new Feed(this, channel); this.feeds.set(channel, f);
       log(`abro canal ${channel + 1} (${this.stream ? 'baja' : 'alta'})`);
-      if (this.ready) this.client.openStream(channel, this.stream); else this.connect();
+      if (this.ready) this._abrir(channel, f); else this.connect();
     }
     f.lastUse = Date.now();
     return f;
@@ -152,38 +177,72 @@ class DvrLink {
     c.on('login', (r) => {
       if (r !== 0) { log('el DVR rechazó usuario/clave (código ' + r + '). Revisá config.json'); c.close(); return; }
       this.ready = true;
-      for (const ch of this.feeds.keys()) c.openStream(ch, this.stream);
+      for (const [ch, f] of this.feeds) this._abrir(ch, f);
       if (this.onReady) { const fn = this.onReady; this.onReady = null; fn(); }
     });
     c.on('video', (f) => { const feed = this.feeds.get(f.channel); if (feed) feed.push(f); });
     c.on('audio', (f) => { const feed = this.feeds.get(f.channel); if (feed) feed.pushAudio(f); });
     c.on('ptz', (r) => { if (r !== 0) log('PTZ respondió código', r); });
     c.on('error', (e) => log('DVR:', e.message));
-    c.on('close', () => {
-      if (this.client !== c) return;
-      this.client = null; this.ready = false;
-      for (const f of this.feeds.values()) f.reset();
-      if (this.feeds.size && !this.retry) this.retry = setTimeout(() => { this.retry = null; if (this.feeds.size) this.connect(); }, 2000);
-    });
+    c.on('close', () => this._perdida(c));
     c.connect();
   }
 
+  _abrir(ch, f) { f.abierto = Date.now(); this.client.openStream(ch, this.stream); }
+
+  // Una cámara que no manda nada: se cierra y se pide de nuevo. Si volvió, sigue sola; si no, el DVR contesta con la placa.
+  _reabrir(ch, f) {
+    const c = this.client;
+    f.cortar(); f.abierto = Date.now(); c.closeStream(ch, this.stream);
+    setTimeout(() => { if (this.client === c && this.ready && this.feeds.get(ch) === f) this._abrir(ch, f); }, 400);
+  }
+
+  // Se cortó la conexión con el DVR, o dejó de contestar: se reintenta mientras haya alguien mirando
+  _perdida(c) {
+    if (this.client !== c) return;
+    this.client = null; this.ready = false;
+    for (const f of this.feeds.values()) f.reset();
+    if (this.feeds.size && !this.retry) this.retry = setTimeout(() => { this.retry = null; if (this.feeds.size) this.connect(); }, 2000);
+  }
+
   sweep() {
-    const now = Date.now();
+    const now = Date.now(); let espera = bajando(); // las cámaras calladas se vuelven a pedir de a una por vuelta
     for (const [ch, f] of this.feeds) {
       if (!f.clients.size && now - f.lastUse > IDLE_MS) {
         log(`cierro canal ${ch + 1} (${this.stream ? 'baja' : 'alta'})`);
         if (this.ready) this.client.closeStream(ch, this.stream);
         this.feeds.delete(ch);
-      }
+      } else if (!espera && this.ready && now - Math.max(f.ultimo, f.abierto) > (f.placa ? SIN_SENAL_MS : CALLADO_MS)) { this._reabrir(ch, f); espera = true; }
     }
     if (!this.feeds.size && this.client && !this.keepUntil) { const c = this.client; this.client = null; this.ready = false; c.close(); }
+    if (this.client && now - this.client.lastRx > DVR_MUDO_MS) { const c = this.client; log('el DVR dejó de responder, vuelvo a conectar'); this._perdida(c); c.close(); }
     if (this.keepUntil && now > this.keepUntil) this.keepUntil = 0;
   }
 }
 
 const links = [new DvrLink(0), new DvrLink(1)];
 setInterval(() => links.forEach((l) => l.sweep()), 3000);
+
+// ---------- Vigilancia: qué cámara está sin señal, desde cuándo, y avisos al celular ----------
+const avisos = new Avisos({ archivo: path.join(ROOT, 'avisos.json'), log });
+// Lo que ya se sabe de una cámara por el video que alguien está mirando, sin preguntarle nada al DVR
+function enVivo(ch) {
+  const abiertos = links.filter((l) => l.ready && l.feeds.has(ch)).map((l) => l.feeds.get(ch));
+  if (abiertos.some((f) => f.anda())) return 'bien';
+  return abiertos.some((f) => f.placa) ? 'sin' : '';
+}
+const vigia = new Vigia({
+  camaras: cams.cameras, archivo: path.join(ROOT, 'salud.json'), log,
+  revisor: new Revisor({ cfg, enVivo, ocupado: bajando }), ocupado: bajando,
+  avisar: async (a) => { const n = await avisos.enviar(a); if (n) log(`aviso a ${n} dispositivo(s): ${a.titulo}`); return n > 0; },
+});
+vigia.iniciar();
+// "Sin señal desde…" si la cámara está caída, o '' si anda (o si todavía no se sabe)
+function sinSenal(ch) {
+  const v = enVivo(ch);
+  if (v === 'bien' || (v !== 'sin' && !vigia.caida(ch))) return '';
+  return vigia.texto(ch, Math.max(0, ...links.map((l) => (l.feeds.has(ch) ? l.feeds.get(ch).ultimo : 0))));
+}
 
 // ---------- Movimiento (PTZ) ----------
 const ptzStopTimers = new Map();
@@ -388,7 +447,7 @@ function cancelClipJob(id) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'dirección inválida' }); } // "//" lo tiraba abajo
   // Por defecto la página se sirve en "variante Safari" (sin modo app), así el ícono de inicio del iPhone abre en Safari.
   // Con ?app=1 se sirve con modo app (pantalla completa, sin PiP). /safari queda por compatibilidad.
   // El ícono de inicio abre como app (pantalla completa). /safari queda para quien prefiera abrir en Safari.
@@ -452,10 +511,24 @@ const server = http.createServer(async (req, res) => {
 
     if (!authed(req)) {
       if (p === '/' || p === '/index.html') return fs.readFile(path.join(ROOT, 'public', 'login.html'), (err, data) => html(res, err ? 500 : 200, err ? 'error' : safari ? safariVariant(data) : data));
-      if (!p.endsWith('.webmanifest')) return json(res, 401, { error: 'Hace falta el PIN' });
+      if (!p.endsWith('.webmanifest') && p !== '/sw.js') return json(res, 401, { error: 'Hace falta el PIN' });
     }
 
-    if (p === '/api/info') return json(res, 200, { version: VERSION, pin: !!PIN, cameras: cams.cameras.map((c) => ({ channel: c.channel, name: c.name, ptz: !!c.ptz, ptzSpeed: cameraPtzSpeed(c.channel), zoomAxis: zoomAxisFor(c.channel), motor: motorFor(c.channel), presets: presetsFor(c.channel), quick: quickFor(c.channel), actions: actionsFor(c.channel).map((a) => ({ id: a.id, label: a.label })) })) });
+    if (p === '/api/info') return json(res, 200, { version: VERSION, pin: !!PIN, cameras: cams.cameras.map((c) => ({ channel: c.channel, name: c.name, sinSenal: sinSenal(c.channel), ptz: !!c.ptz, ptzSpeed: cameraPtzSpeed(c.channel), zoomAxis: zoomAxisFor(c.channel), motor: motorFor(c.channel), presets: presetsFor(c.channel), quick: quickFor(c.channel), actions: actionsFor(c.channel).map((a) => ({ id: a.id, label: a.label })) })) });
+
+    // --- Avisos al celular: anotarse, darse de baja y mandar uno de prueba ---
+    if (p === '/api/avisos') return json(res, 200, { clave: avisos.clave });
+    if ((m = p.match(/^\/api\/avisos\/(alta|baja|prueba)$/)) && req.method === 'POST') {
+      let q = null; try { q = JSON.parse(await readBody(req)); } catch { /* pedido inválido */ }
+      const direccion = String((q && q.endpoint) || '');
+      if (m[1] === 'alta') { try { avisos.alta(q); } catch (e) { log('avisos: alta rechazada:', e.message); return json(res, 400, { error: 'Este navegador no sirve para recibir avisos' }); } }
+      if (m[1] === 'baja') avisos.baja(direccion);
+      if (m[1] === 'prueba') {
+        if (!avisos.tiene(direccion)) return json(res, 404, { error: 'Este dispositivo no tiene los avisos activados' });
+        if (!await avisos.enviar({ titulo: 'Avisos activados', texto: 'Acá te aviso si una cámara queda 5 minutos sin señal, y cuando vuelve.' }, direccion)) return json(res, 502, { error: 'No se pudo mandar el aviso. Fijate si la PC del visor tiene internet.' });
+      }
+      return json(res, 200, { ok: true });
+    }
 
     // --- eWeLink: estado, conexión de la cuenta, dispositivos y configuración de botones ---
     if (p === '/api/ewelink/status') {
@@ -558,6 +631,10 @@ const server = http.createServer(async (req, res) => {
       if (!specs.length || specs.some(([ch, st]) => !validChannel(ch) || (st !== 0 && st !== 1))) return json(res, 400, { error: 'pedido inválido' });
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
       res.socket.setNoDelay(true);
+      // Estado, enseguida y cada 2,5 s aunque no haya imagen: registro tipo 9 con tag 255. Con esto la pantalla sabe que el
+      // servidor sigue ahí, si el DVR contesta y qué cámaras (por tag) están sin señal.
+      const estado = () => Feed.write({ res, tag: 255 }, 9, Buffer.from(JSON.stringify({ dvr: specs.every(([, st]) => links[st].ready) ? 1 : 0, sin: Object.fromEntries(specs.map(([ch], tag) => [tag, sinSenal(ch)]).filter((x) => x[1])) })));
+      estado(); const reloj = setInterval(estado, 2500); res.on('close', () => clearInterval(reloj));
       const audio = url.searchParams.get('a') === '1';
       specs.forEach(([ch, st], tag) => links[st].feed(ch).addClient({ res, tag, audio }));
       return;

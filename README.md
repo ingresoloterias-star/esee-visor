@@ -18,6 +18,8 @@ Estos equipos no ofrecen RTSP ni ONVIF: solo hablan un protocolo propio ("kp2p")
 - Botones rápidos 1–4 arriba del zoom: en "◎ Pos." asignás cualquier posición a uno de esos botones, y después tocás el botón para ir directo a esa posición sin abrir el panel.
 - Zoom a un recuadro: en la vista de una cámara tocás el botón "⬚ Zona" y después dibujás una zona con el dedo/mouse; se acerca ahí al instante (zoom digital de la imagen). El botón se desactiva solo después de dibujar uno, así no se activa al tocar la imagen sin querer. En las cámaras que mueven, el botón "Acercar cámara" lleva la cámara a ese punto con el motor y le da todo el zoom óptico (~3,9×). El motor no informa su posición y se mueve a saltos, así que el visor se guía por la imagen: recorta el punto marcado y, después de cada movimiento, lo vuelve a buscar en el video para saber dónde quedó. Lo lleva hacia el "eje del zoom" de esa cámara (el lente no acerca exactamente hacia el centro de la imagen; el visor lo mide solo y lo guarda por cámara), acerca, ubica dónde quedó el punto dentro de la imagen acercada y, si quedó lejos, lo corrige con el motor. El ajuste final lo da el zoom digital, centrado exactamente sobre el punto. Si la cámara llega al tope de su giro antes de alcanzarlo, acerca menos para que el punto no quede fuera de cuadro. Antes de mover guarda la posición, y el botón "↩ Volver" la devuelve exactamente a donde estaba. "Quitar zoom" o Atrás vuelve a la imagen completa. Funciona mejor sobre objetivos con detalle (una reja, un auto, una puerta); sobre follaje que se mueve, superficies lisas o algo que pasa por delante mientras centra, puede quedar algo corrido, y si no logra seguir el punto se detiene sin acercar.
 - Imagen flotante (PiP) donde el navegador lo permite.
+- Si lo que se ve deja de ser en vivo (se cortó el Wi-Fi, se apagó la PC o el DVR), a los 8 segundos oscurece la imagen, lo dice y sigue reintentando. Una cámara caída muestra desde cuándo está sin señal.
+- Avisos en el celular cuando una cámara lleva 5 minutos sin señal, y otro cuando vuelve (ver [Avisos](#avisos)).
 - Se actualiza solo: el servidor baja las versiones nuevas desde GitHub y las pantallas abiertas se recargan.
 - Sin dependencias: solo hace falta Node.js 22 o más nuevo.
 
@@ -82,7 +84,21 @@ Las llaves registradas se guardan en `passkeys.json` (no se sube a GitHub). Para
 - `lib/fmp4.js`: empaquetador de H.264 a MP4 fragmentado.
 - `public/index.html`: la página del visor.
 - `lib/recordings.js`: búsqueda y reproducción de grabaciones.
+- `lib/salud.js`: vigilancia de las cámaras. Guarda lo que sabe en `salud.json` (no se sube a GitHub).
+- `lib/push.js` y `public/sw.js`: notificaciones. La clave propia y los dispositivos anotados quedan en `avisos.json` (no se sube a GitHub).
+- `test/`: pruebas automáticas, contra un DVR de mentira. Se corren con `npm test`.
 - `tools/probe.js`: diagnóstico; conecta, lista códec y resolución por canal y guarda unos segundos de video.
+
+## Avisos
+
+El servidor revisa las cámaras una vez por minuto, aunque nadie las esté mirando. Si una lleva 5 minutos sin señal manda una notificación a los dispositivos que la pidieron, y otra cuando vuelve. Si lo que no responde es el DVR, avisa eso en lugar de una por cámara.
+
+Se activa una vez en cada dispositivo: entrá a una cámara → ⚙ → "Avisos en este dispositivo" → **Activar avisos**. Llega uno de prueba en el momento. Hace falta la dirección HTTPS (la misma de Face ID) y, en iPhone, abrirlo desde el ícono agregado a inicio, con iOS 16.4 o más nuevo.
+
+- Si se apaga la computadora del servidor, o se queda sin internet, no puede avisar. Los avisos pendientes salen cuando vuelve la conexión.
+- Mientras se prepara una descarga la revisión espera: el DVR no puede con las dos cosas.
+- Vigila que haya imagen: no avisa si el DVR deja de grabar mientras la cámara sigue dando señal, ni si la imagen va y viene sin llegar a 5 minutos seguidos de corte (eso se ve en la pantalla).
+- Los avisos viajan por el servicio de notificaciones del teléfono o del navegador (Apple, Google, Mozilla o Microsoft), cifrados de punta a punta.
 
 ## Botón para abrir la reja o el portón (eWeLink)
 
