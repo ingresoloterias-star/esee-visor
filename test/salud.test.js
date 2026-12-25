@@ -1,9 +1,10 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs'), os = require('os'), path = require('path');
+const fs = require('fs'), path = require('path');
 const { Vigia, Revisor } = require('../lib/salud');
 const { DvrFalso } = require('./dvr-falso');
+const carpeta = require('./carpeta');
 
 const CAMARAS = [{ channel: 0, name: 'Cámara 1' }, { channel: 1, name: 'Cámara 2' }, { channel: 4, name: 'Cámara 5' }];
 const hora = (h, m, s = 0) => new Date(2026, 11, 25, h, m, s).getTime();
@@ -18,7 +19,7 @@ function casa({ archivo, t = hora(17, 30), entrega = () => true } = {}) {
   c.caer = (ch, ms = c.t) => { c.estado[ch] = 'sin'; c.grabado[ch] = ms; };
   return c;
 }
-const temporal = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'esee-prueba-')), 'salud.json');
+const temporal = () => path.join(carpeta(), 'salud.json');
 
 test('una cámara caída se avisa una sola vez, cuando pasaron 5 minutos', async () => {
   const c = casa(); await c.minutos(2);

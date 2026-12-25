@@ -1,11 +1,12 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('crypto'), fs = require('fs'), os = require('os'), path = require('path');
+const crypto = require('crypto'), fs = require('fs'), path = require('path');
 const { Avisos, cifrar } = require('../lib/push');
+const carpeta = require('./carpeta');
 
 const b64 = (s) => Buffer.from(s, 'base64url');
-const temporal = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'esee-prueba-')), 'avisos.json');
+const temporal = () => path.join(carpeta(), 'avisos.json');
 
 // Un celular de mentira: tiene sus claves y sabe abrir lo que le llega (cuenta aparte, no usa el código que se prueba)
 function celular(endpoint = 'https://web.push.apple.com/' + crypto.randomBytes(12).toString('hex')) {

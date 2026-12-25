@@ -1,8 +1,9 @@
 // Levanta el visor entero en una carpeta temporal (con su propia configuración y sus propios archivos de estado)
 // contra el DVR de mentira, y trae un "navegador" que se conecta a /live y anota lo que le llega.
 'use strict';
-const fs = require('fs'), net = require('net'), os = require('os'), path = require('path');
+const fs = require('fs'), net = require('net'), path = require('path');
 const { DvrFalso } = require('./dvr-falso');
+const nuevaCarpeta = require('./carpeta');
 
 const PIN = '2468', pedir = globalThis.fetch;
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -20,7 +21,7 @@ const RAPIDO = [
 
 // canales: los de las cámaras · preparar(dvr, carpeta): lo que tiene que estar así antes de arrancar · mas: otros cambios como los de arriba
 async function levantar(canales, preparar = () => {}, mas = []) {
-  const dvr = await new DvrFalso(canales, { ping: 1200 }).abrir(), carpeta = fs.mkdtempSync(path.join(os.tmpdir(), 'esee-visor-prueba-'));
+  const dvr = await new DvrFalso(canales, { ping: 1200 }).abrir(), carpeta = nuevaCarpeta();
   for (const x of ['server.js', 'lib', 'public', 'package.json']) fs.cpSync(path.join(__dirname, '..', x), path.join(carpeta, x), { recursive: true });
   for (const [x, de, a] of [...RAPIDO, ...mas]) {
     const f = path.join(carpeta, x), s = fs.readFileSync(f, 'utf8');
@@ -35,6 +36,7 @@ async function levantar(canales, preparar = () => {}, mas = []) {
   const cartas = []; globalThis.fetch = async (url, o) => { if (!/push\.apple\.com/.test(String(url))) return pedir(url, o); cartas.push(String(url)); return new Response(null, { status: 201 }); };
   const consola = []; console.log = (...a) => { consola.push(a.join(' ')); };
   const puerto = await puertoLibre(), base = `http://127.0.0.1:${puerto}`;
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = carpeta;   // los videos que prepara para descargar, también ahí
   process.env.PORT = String(puerto); delete process.env.ESEE_AUTOUPDATE; delete process.env.ESEE_PIN;
   require(path.join(carpeta, 'server.js'));
   await hasta('que arranque el servidor', () => pedir(base + '/').then((r) => r.ok, () => false), 5000);
