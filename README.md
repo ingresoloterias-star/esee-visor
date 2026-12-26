@@ -12,7 +12,7 @@ Estos equipos no ofrecen RTSP ni ONVIF: solo hablan un protocolo propio ("kp2p")
 - Velocidad PTZ ajustable por cámara desde el engranaje; el ajuste se comparte entre los dispositivos conectados al visor.
 - Sonido en vivo de la cámara y botón para hablar por su parlante (requiere HTTPS).
 - Grabaciones del disco del DVR: línea de tiempo por día con los tramos de movimiento marcados, salto entre eventos, velocidad y zoom de la línea de tiempo.
-- Descarga de un tramo (marcar inicio y fin): al tocar "Descargar tramo" se elige de qué cámaras bajar ese mismo tramo. Con una cámara baja un `.mp4`; con varias, un solo `.zip` con un `.mp4` por cámara (útil cuando un evento lo toman varias cámaras).
+- Descarga de un tramo (marcar inicio y fin): al tocar "Descargar tramo" se elige de qué cámaras bajar ese mismo tramo. Con una cámara baja un `.mp4`; con varias, un solo `.zip` con un `.mp4` por cámara (útil cuando un evento lo toman varias cámaras). Si en el medio la cámara dejó de grabar un rato, la imagen queda quieta ese tiempo: así el video dura lo que se pidió y el sonido va a la par.
 - Elegir qué cámaras se ven en la grilla (botón "▦ Cámaras" arriba a la derecha): de una sola hasta todas. Se guarda en cada dispositivo, así el Fire TV puede mostrar todas y el iPhone unas pocas; mostrar menos también baja la carga del DVR.
 - Posiciones guardadas (presets PTZ) por cámara (botón "◎ Pos." en la vista de una cámara): guardás la posición actual con un nombre (la cámara guarda también el zoom) y después tocás el nombre para que vaya directo ahí. Se comparten entre dispositivos.
 - Botones rápidos 1–4 arriba del zoom: en "◎ Pos." asignás cualquier posición a uno de esos botones, y después tocás el botón para ir directo a esa posición sin abrir el panel.

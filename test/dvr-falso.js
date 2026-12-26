@@ -7,6 +7,7 @@
 'use strict';
 const http = require('http');
 const crypto = require('crypto');
+const { PPS } = require('./sps-reales');
 
 const ARQ_OPEN_RES = Buffer.from('96d5390d12fcbe8f4790d932ccd849f3', 'hex');
 const ARQ_PREFIX = Buffer.from('cefaeffe', 'hex');
@@ -42,13 +43,13 @@ function api(cmd, datos, resultado = 0) {
   h.writeUInt32LE(API_MAGIC, 0); h.writeUInt32LE(1, 4); h.writeUInt32LE(cmd, 12); h.writeInt32LE(resultado, 16); h.writeUInt32LE(datos.length, 20);
   return iot(IOT.DATA, Buffer.concat([h, datos]));
 }
-// Un cuadro de una grabación: igual que en vivo, con 8 bytes más antes del formato
-function cuadroGrabado(ch, { key, data }, ts, fps) {
+// Un cuadro de una grabación (o un pedazo de sonido, tipo 0): igual que en vivo, con 8 bytes más antes del formato
+function grabado(ch, tipo, formato, datos, ts, a, b, c) {
   const h = Buffer.alloc(24 + 16 + 24);
-  h.writeUInt32LE(FRAME_MAGIC, 0); h.writeUInt32LE(1, 8); h.writeUInt32LE(data.length, 12); h.writeBigUInt64LE(BigInt(Math.round(ts)), 16);
-  h.writeUInt32LE(key ? 1 : 2, 24); h.writeUInt32LE(ch, 28); h.write('H264', 40, 'latin1');
-  h.writeUInt32LE(fps, 48); h.writeUInt32LE(1920, 52); h.writeUInt32LE(1080, 56);
-  return iot(IOT.DATA, Buffer.concat([h, data]));
+  h.writeUInt32LE(FRAME_MAGIC, 0); h.writeUInt32LE(1, 8); h.writeUInt32LE(datos.length, 12); h.writeBigUInt64LE(BigInt(Math.round(ts)), 16);
+  h.writeUInt32LE(tipo, 24); h.writeUInt32LE(ch, 28); h.write(formato, 40, 'latin1');
+  h.writeUInt32LE(a, 48); h.writeUInt32LE(b, 52); h.writeUInt32LE(c, 56);
+  return iot(IOT.DATA, Buffer.concat([h, datos]));
 }
 function cuadro(ch, { key, data }, ts, fps, ancho, alto) {
   const h = Buffer.alloc(24 + 40);
@@ -165,11 +166,20 @@ class DvrFalso {
     if (!this.tropezon) return resto();
     guardado.splice(0, 7).forEach(uno); v.reloj = setTimeout(resto, this.tropezon);
   }
-  // Baja una grabación, 20 veces más rápido de lo que dura
+  // Baja una grabación, 20 veces más rápido de lo que dura. Lo que le haya pasado a la cámara va en su "grabacion", en segundos
+  // desde el principio: huecos (lo que no llegó a grabar; el DVR lo saltea, imagen y sonido), formatos (desde cuándo manda cada
+  // SPS) y sonido.
   _graba(sock, d) {
     let ch = -1; for (let i = 0; i < 128; i++) if (d[8 + (i >> 3)] & (1 << (i & 7))) { ch = i; break; }
-    const desde = d.readUInt32LE(32) * 1000; let i = 0;
-    sock.bajada = setInterval(() => { for (let k = 0; k < 26; k++) { this._manda(sock, cuadroGrabado(ch, this.cuadros[i % this.cuadros.length], desde + i * 1000 / this.fps, this.fps)); i++; } }, 100);
+    const desde = d.readUInt32LE(32) * 1000, { huecos = [], formatos = [], sonido = false } = (this.camaras.get(ch) || {}).grabacion || {};
+    const falta = (s) => huecos.some(([a, b]) => s >= a && s < b); let i = 0, n = 0;
+    const uno = () => {
+      while (falta(i / this.fps)) i++;
+      const s = i / this.fps, c = this.cuadros[i++ % this.cuadros.length], f = formatos.filter((x) => s >= x.desde).pop() || {};
+      this._manda(sock, grabado(ch, c.key ? 1 : 2, 'H264', c.key && f.sps ? Buffer.concat([f.sps, PPS, nal(0x65, 0x88, 0x84)]) : c.data, desde + s * 1000, this.fps, f.ancho || 1920, f.alto || 1080));
+      for (; sonido && n * 0.04 < i / this.fps; n++) if (!falta(n * 0.04)) this._manda(sock, grabado(ch, 0, 'G711A', Buffer.alloc(320, 0xd5), desde + n * 40, 8000, 16, 1));
+    };
+    sock.bajada = setInterval(() => { for (let k = 0; k < 26; k++) uno(); }, 100);
   }
   _placa(sock, v) { this._varias(v, 6, () => this._manda(sock, cuadro(v.ch, { key: true, data: PLACA }, 0, 0, 704, 480))); }
   _repite(sock, v, cada) { const { hora } = this.camaras.get(v.ch); this._varias(v, 5, () => this._manda(sock, cuadro(v.ch, this.cuadros[0], hora, this.fps, this.ancho, this.alto)), cada); }
