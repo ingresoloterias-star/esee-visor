@@ -11,6 +11,7 @@ const { Fmp4Muxer, TIMESCALE } = require('./lib/fmp4');
 const { RecSearch, replay, replayIdle, dvrNow } = require('./lib/recordings');
 const { buildZip } = require('./lib/zip');
 const { Vigia, Revisor, GUARDADO } = require('./lib/salud');
+const { Senal } = require('./lib/senal');
 const { Avisos } = require('./lib/push');
 const crypto = require('crypto');
 
@@ -264,6 +265,7 @@ function ptz(channel, action, speed, preset = 0) {
 }
 
 const recSearch = new RecSearch(cfg);
+const senal = new Senal({ cfg });
 const talk = new (require('./lib/talk').Talk)(cfg, (...a) => log(...a));
 
 // ---------- eWeLink: botones (abrir reja/portón) asignables a la cámara que elijas ----------
@@ -515,6 +517,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/info') return json(res, 200, { version: VERSION, pin: !!PIN, cameras: cams.cameras.map((c) => ({ channel: c.channel, name: c.name, sinSenal: sinSenal(c.channel), ptz: !!c.ptz, ptzSpeed: cameraPtzSpeed(c.channel), zoomAxis: zoomAxisFor(c.channel), motor: motorFor(c.channel), presets: presetsFor(c.channel), quick: quickFor(c.channel), actions: actionsFor(c.channel).map((a) => ({ id: a.id, label: a.label })) })) });
+
+    // Señal de cada cámara según el DVR: { canal: señal }, 0 si no está conectada. La piden los ajustes mientras están abiertos.
+    if (p === '/api/senal') {
+      if (bajando()) return json(res, 503, { error: 'Se está preparando una descarga: la señal vuelve cuando termine.' });
+      try { return json(res, 200, await senal.leer()); } catch (e) { return json(res, 502, { error: `No se pudo leer la señal: ${e.message}.` }); }
+    }
 
     // --- Avisos al celular: anotarse, darse de baja y mandar uno de prueba ---
     if (p === '/api/avisos') return json(res, 200, { clave: avisos.clave });

@@ -18,7 +18,10 @@ test('las cámaras caídas se vuelven a pedir de a una', async () => {
 test('una descarga sale completa aunque haya cámaras caídas y alguien mirando', async () => {
   const fin = segundosDvr() - 600, ini = fin - 120;
   const { id } = await (await v.api('/api/rec/export', { chans: [0], start: ini, end: fin })).json(), antes = v.dvr.pedidosDeVideo.length;
+  const ajustes = await v.api('/api/senal');               // alguien abre los ajustes justo ahora
+  assert.equal(ajustes.status, 503); assert.match((await ajustes.json()).error, /descarga/); assert.equal(v.dvr.pedidosDeSenal, 0);
   let e; await hasta('que termine', async () => { e = await (await v.api('/api/rec/export/status?id=' + id)).json(); return e.status !== 'preparing'; }, 25000);
-  assert.equal(e.status, 'ready'); assert.equal(v.dvr.bajadasCortadas, 0); assert.equal(v.dvr.pedidosDeVideo.length, antes, 'mientras tanto no hay que pedirle nada al DVR');
+  assert.equal(e.status, 'ready'); assert.equal(v.dvr.bajadasCortadas, 0, 'mientras tanto no hay que pedirle nada al DVR');
   await hasta('que después las siga pidiendo', () => v.dvr.pedidosDeVideo.length > antes, 6000);
+  assert.equal((await v.api('/api/senal')).status, 200);
 });

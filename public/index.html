@@ -50,6 +50,16 @@
   #ptzSpeed { display:block; width:100%; margin:18px 0 8px; accent-color:var(--accent); touch-action:pan-x; }
   #ptzSpeedScale { display:flex; justify-content:space-between; color:var(--dim); font-size:12px; }
   #camSettingsNote { margin:18px 0 0; color:var(--dim); font-size:13px; }
+  #senSection { margin-top:20px; border-top:1px solid rgba(255,255,255,.1); padding-top:16px; }
+  #senTitle { font-weight:600; margin-bottom:10px; }
+  #senList { display:grid; grid-template-columns:fit-content(50%) 1fr auto; gap:8px 12px; align-items:center; color:var(--dim); font-size:13px; }
+  #senList b { font-weight:inherit; text-align:right; font-variant-numeric:tabular-nums; }
+  #senList .esta { color:var(--text); font-weight:650; }
+  #senList.viejo { opacity:.45; }
+  .senBar { height:6px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .senBar i { display:block; width:0; height:100%; border-radius:3px; background:var(--dim); transition:width .4s; }
+  .senBar.esta i { background:var(--accent); }
+  #senMsg { color:var(--dim); font-size:13px; margin-top:10px; }
   #eweSection { margin-top:20px; border-top:1px solid rgba(255,255,255,.1); padding-top:18px; }
   #eweTitle { font-weight:600; margin-bottom:10px; }
   #eweStatus { color:var(--dim); font-size:13px; margin-bottom:12px; }
@@ -317,6 +327,11 @@
     <input id="ptzSpeed" type="range" min="1" max="8" step="1" value="4">
     <div id="ptzSpeedScale"><span>Lenta</span><span>Rápida</span></div>
     <p id="camSettingsNote">Se guarda para esta cámara y se comparte con los demás dispositivos.</p>
+    <div id="senSection">
+      <div id="senTitle">Señal de las cámaras</div>
+      <div id="senList"></div>
+      <div id="senMsg" role="status"></div>
+    </div>
     <div id="eweSection">
       <div id="eweTitle">Botón para abrir (reja / portón)</div>
       <div id="eweStatus"></div>
@@ -744,8 +759,38 @@ function openCameraSettings() {
   ptzSpeedInput.value = String(savedPtzSpeed); ptzSpeedValue.value = String(savedPtzSpeed);
   $('#camSettingsNote').textContent = 'Se guarda para esta cámara y se comparte con los demás dispositivos.';
   camSettings.classList.add('open'); camSettings.setAttribute('aria-hidden', 'false');
-  loadEwe(cam.channel); avPintar();
+  senSeguir(); loadEwe(cam.channel); avPintar();
   $('#camSettingsClose').focus();
+}
+
+// Señal de cada cámara, según el DVR, que la renueva cada unos 6 segundos. Se pide solo mientras los ajustes están abiertos:
+// sirve para ver si mejora al mover la cámara o la antena.
+let senVez = 0;
+function senArmar() { // una fila por cámara: nombre, barra y número
+  const lista = $('#senList'); lista.textContent = '';
+  return cameras.map((c) => {
+    const fila = ['span', 'div', 'b'].map((x) => { const el = document.createElement(x); if (c.channel === settingsChannel) el.classList.add('esta'); lista.appendChild(el); return el; });
+    fila[0].textContent = c.name; fila[1].classList.add('senBar'); fila[2].textContent = '…';
+    return { channel: c.channel, barra: fila[1].appendChild(document.createElement('i')), valor: fila[2] };
+  });
+}
+async function senLeer() { // { canal: señal }, o el texto de por qué no se pudo
+  let r; try { r = await Promise.race([fetch('/api/senal', { cache: 'no-store' }), new Promise((_, no) => setTimeout(no, 8000))]); } catch { return 'Sin conexión con el servidor. Sigo probando.'; }
+  const j = await r.json().catch(() => ({}));
+  return r.ok ? j : j.error || 'No se pudo leer la señal.';
+}
+async function senSeguir() {
+  const vez = ++senVez, filas = senArmar(), lista = $('#senList'), msg = $('#senMsg'), sigue = () => vez === senVez && camSettings.classList.contains('open');
+  lista.classList.remove('viejo'); msg.textContent = 'Preguntándole al DVR…';
+  while (sigue()) {
+    if (!document.hidden) {
+      const s = await senLeer(); if (!sigue()) return;
+      const mal = typeof s === 'string'; lista.classList.toggle('viejo', mal);
+      msg.textContent = mal ? s : 'Más alta, mejor. Se actualiza cada 6 segundos.';
+      if (!mal) filas.forEach((f) => { const n = s[f.channel] || 0; f.barra.style.width = Math.min(100, n) + '%'; f.valor.textContent = n || 'sin señal'; });
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
 }
 
 // Sección eWeLink dentro de los ajustes de la cámara: elegir el dispositivo que abre su reja/portón

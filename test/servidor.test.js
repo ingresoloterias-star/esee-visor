@@ -30,6 +30,13 @@ describe('el visor contra un DVR de mentira', { concurrency: true }, () => {
     p.cerrar();
   });
 
+  test('da la señal de cada cámara, solo a quien entró con el PIN', async () => {
+    assert.equal((await v.api('/api/senal', undefined, false)).status, 401);
+    v.dvr.camaras.get(0).nivel = 27;
+    const r = await v.api('/api/senal'), s = await r.json();
+    assert.equal(r.status, 200); assert.equal(s['0'], 27); assert.equal(s['7'], 40); assert.equal(s['2'], 0);
+  });
+
   test('una cámara sin señal dice desde cuándo, y la placa negra del DVR no pasa por imagen', async () => {
     const p = await v.mirar('0:1,2:1'), d = new Date(caida);
     await hasta('el cartel', () => p.estado && p.estado.sin['1'], 4000);

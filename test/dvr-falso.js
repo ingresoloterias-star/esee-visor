@@ -13,7 +13,7 @@ const ARQ_PREFIX = Buffer.from('cefaeffe', 'hex');
 const IOT_MAGIC = Buffer.from('abbccdde', 'hex');
 const API_MAGIC = 0x4b503250, FRAME_MAGIC = 0x4652414d;
 const IOT = { PING: 17, PONG: 18, DATA: 19, OPEN_REQ: 20, OPEN_RES: 21 };
-const CMD = { AUTH_REQ: 10, AUTH_RSP: 11, LIVE_REQ: 30, LIVE_RSP: 31, REPLAY_REQ: 40, REPLAY_RSP: 41 };
+const CMD = { AUTH_REQ: 10, AUTH_RSP: 11, LIVE_REQ: 30, LIVE_RSP: 31, REPLAY_REQ: 40, REPLAY_RSP: 41, SETUP_REQ: 80, SETUP_RSP: 81 };
 
 // H.264 mínimo: alcanza para el empaquetador, que no decodifica
 const nal = (...b) => Buffer.from([0, 0, 0, 1, ...b]);
@@ -62,10 +62,11 @@ class DvrFalso {
   constructor(canales, { cuadros = CUADROS, ancho = 800, alto = 448, fps = 13, ping = 10000 } = {}) {
     Object.assign(this, { cuadros, ancho, alto, fps, ping });
     // senal: da imagen · grabado: hasta cuándo grabó, en ms (null = sigue grabando) · reloj: cuánto se le corrió la hora, en ms
-    this.camaras = new Map(canales.map((ch) => [ch, { senal: true, grabado: null, reloj: 0 }]));
+    // nivel: la señal que informa el DVR
+    this.camaras = new Map(canales.map((ch) => [ch, { senal: true, grabado: null, reloj: 0, nivel: 40 }]));
     this.mudo = false; this.conexiones = 0; this.pedidosDeVideo = []; this.socks = new Set();
     this.tropezon = 0;     // al mandar lo que tenía guardado se frena a la mitad este tiempo, en ms
-    this.bajadasCortadas = 0;
+    this.bajadasCortadas = 0; this.pedidosDeSenal = 0;
   }
 
   abrir(puerto = 0) {
@@ -124,12 +125,23 @@ class DvrFalso {
     if (cmd !== IOT.DATA) return;
     const c = cuerpo.readUInt32LE(12), d = cuerpo.subarray(24);
     // El peor caso: cualquier otro pedido corta la descarga que se está preparando
-    if (c === CMD.LIVE_REQ || c === CMD.REPLAY_REQ) for (const s of this.socks) if (s !== sock && s.bajada) { clearInterval(s.bajada); s.bajada = null; this.bajadasCortadas++; s.end(Buffer.from([0x88, 0])); }
+    if (c === CMD.LIVE_REQ || c === CMD.REPLAY_REQ || c === CMD.SETUP_REQ) for (const s of this.socks) if (s !== sock && s.bajada) { clearInterval(s.bajada); s.bajada = null; this.bajadasCortadas++; s.end(Buffer.from([0x88, 0])); }
     if (c === CMD.AUTH_REQ) this._manda(sock, api(CMD.AUTH_RSP, Buffer.alloc(0)));
     else if (c === CMD.LIVE_REQ) this._video(sock, d.readUInt32LE(0), d.readUInt32LE(4), d.readUInt32LE(8), d);
     else if (c === CMD.REPLAY_REQ && d.readUInt32LE(0) === 1) this._busca(sock, d);
     else if (c === CMD.REPLAY_REQ && d.readUInt32LE(0) === 3) this._graba(sock, d);
     else if (c === CMD.REPLAY_REQ && d.readUInt32LE(0) === 2) { clearInterval(sock.bajada); sock.bajada = null; }
+    else if (c === CMD.SETUP_REQ) this._senal(sock, d);
+  }
+
+  // La señal de cada cámara. Como el de verdad: sin usuario y clave en el pedido contesta -70 y nada más, y en un canal
+  // sin cámara informa 1.
+  _senal(sock, d) {
+    const q = JSON.parse(d.toString('utf8', 4, 4 + d.readUInt32LE(0))), a = q.Authorization; this.pedidosDeSenal++;
+    if (!a || !a.username || !a.password || !q.IPCam.ChannelStatus) return this._manda(sock, api(CMD.SETUP_RSP, Buffer.alloc(4), -70));
+    const estado = Array.from({ length: 10 }, (_, ch) => { const c = this.camaras.get(ch); return { Channel: ch, Signal: c && c.senal ? c.nivel : ch < 8 ? 1 : 0 }; });
+    const t = Buffer.from(JSON.stringify({ Version: '1.2.0', Method: 'get', IPCam: { ChannelStatus: estado }, Authorization: a })), n = Buffer.alloc(4); n.writeUInt32LE(t.length);
+    this._manda(sock, api(CMD.SETUP_RSP, Buffer.concat([n, t])));
   }
 
   _video(sock, ch, calidad, orden, d) {
